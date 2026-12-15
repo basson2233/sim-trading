@@ -444,9 +444,10 @@ def _run_ollama_loop(
                 "messages": messages,
                 "tools": tools,
                 "stream": False,
-                "think": False,
                 "options": {"temperature": 0.35, "num_predict": 260},
             }
+            if "qwen3" in ollama_cfg["model"].lower() or "deepseek-r1" in ollama_cfg["model"].lower():
+                payload["think"] = False
             resp = requests.post(url, json=payload, timeout=45)
             if resp.status_code != 200:
                 return None, tools_used
