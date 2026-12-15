@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216c">
+<link rel="stylesheet" href="/static/style.css?v=20261216d">
 </head>
 <body>
 <header class="topbar">
@@ -230,15 +230,15 @@
     <div class="ai-fs-dialogue">
       <div class="ai-fs-speaker">
         <span>Evelyn · 香港私人理財顧問</span>
-        <span class="muted" style="font-weight:400">語音 / 文字可編輯確認後發送 · 按 Esc 退出</span>
+        <span class="muted" style="font-weight:400">支援鍵盤輸入 / 語音雙模式 · 按 Esc 退出</span>
       </div>
-      <div id="fsSubtitle" class="ai-fs-subtitle">歡迎回到 VIP 專櫃！您可以直接點擊下方語音按鈕告訴我想買賣的美股，錄完後確認再發送，全程無需鍵盤。</div>
+      <div id="fsSubtitle" class="ai-fs-subtitle">歡迎回到 VIP 專櫃！您可以直接在下方輸入文字指令，或點擊語音按鈕告訴我想買賣的美股。</div>
     </div>
 
     <div class="ai-fs-controls">
-      <button type="button" id="fsMicBtn" class="ai-fs-mic-big" data-full-label="🎙️ 語音說話">🎙️ 語音說話</button>
+      <button type="button" id="fsMicBtn" class="ai-fs-mic-big" data-full-label="🎙️ 語音">🎙️ 語音</button>
       <form id="fsAiForm" class="ai-fs-input-form">
-        <input id="fsAiInput" type="text" autocomplete="off" placeholder="語音識別後可在此改字，或直接輸入指令（如：買入 10 股 AAPL）…">
+        <input id="fsAiInput" type="text" autocomplete="off" placeholder="直接輸入文字指令（如：買入 10 股 AAPL、看大盤），或點左側語音說話…">
         <button type="submit" class="btn primary">發送</button>
       </form>
     </div>
@@ -331,8 +331,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216c"></script>
-<script src="/static/app.js?v=20261216c"></script>
+<script src="/static/ai-agent.js?v=20261216d"></script>
+<script src="/static/app.js?v=20261216d"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>
