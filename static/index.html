@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261113a">
+<link rel="stylesheet" href="/static/style.css?v=20261216b">
 </head>
 <body>
 <header class="topbar">
@@ -26,11 +26,19 @@
     <button id="changeEmailBtn" class="btn ghost small">更改電郵</button>
     <button id="changePwBtn" class="btn ghost small">更改密碼</button>
     <button id="logoutBtn" class="btn ghost small">登出</button>
+    <button id="aiFsTopBtn" class="btn ghost small" type="button" title="全屏沉浸式語音互動 (快捷鍵 F)">⛶ 全屏互動 (F)</button>
+    <button id="aiToggleBtn" class="ai-toggle-btn" type="button">🎙️ AI 互動：開</button>
   </div>
 </header>
 
+<div id="workspaceShell" class="workspace-shell with-ai">
+<div class="workspace-main">
 <main>
 <section id="tab-trade">
+  <div class="index-bar" id="indexBar">
+    <div class="index-card"><div><div class="idx-title">標普 500 (S&amp;P 500)</div><div class="idx-sub">^GSPC · 載入中</div></div><div class="idx-nums"><span class="idx-px">—</span><span class="idx-chg muted">—</span></div></div>
+    <div class="index-card"><div><div class="idx-title">納斯達克 (NASDAQ)</div><div class="idx-sub">^IXIC · 載入中</div></div><div class="idx-nums"><span class="idx-px">—</span><span class="idx-chg muted">—</span></div></div>
+  </div>
   <div class="cards" id="summaryCards"></div>
   <div id="sessionWarn" class="session-warn hidden" role="status">非常規交易時段，價格同成交可能較差</div>
 
@@ -141,6 +149,104 @@
   </div>
 </section>
 </main>
+</div>
+
+<aside id="aiSidebar" class="ai-sidebar">
+  <div class="ai-head">
+    <div>
+      <div class="ai-head-title">Evelyn · AI 客戶經理</div>
+      <div class="ai-head-sub" id="aiModeStatus">檢查 AI 連接狀態中…</div>
+    </div>
+    <div style="display:flex;gap:4px">
+      <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
+      <button type="button" id="tradeAiMute" class="btn ghost small">🔊 語音開</button>
+    </div>
+  </div>
+  <div class="ai-video-wrap">
+    <div id="tradeAvatarStage" class="ai-avatar-stage"></div>
+    <span id="tradeAiBadge" class="ai-action-badge idle">在線待命</span>
+  </div>
+  <div id="tradeAiChat" class="ai-chat-log"></div>
+  <div class="ai-quick-row">
+    <button type="button" class="chip" data-trade-ai="看標普和納斯達克大盤">標普/納指</button>
+    <button type="button" class="chip" data-trade-ai="分析我的持倉和回報">持倉回報</button>
+    <button type="button" class="chip" data-trade-ai="買入 10 股 AAPL">買 10 股 AAPL</button>
+  </div>
+  <div id="tradeVoiceConfirm" class="ai-voice-confirm hidden">
+    <div class="ai-voice-confirm-label">🎙️ 語音識別結果（請先確認再發送）：</div>
+    <div id="tradeVoiceConfirmText" class="ai-voice-confirm-text"></div>
+    <div class="ai-voice-confirm-actions">
+      <button type="button" id="tradeVoiceSend" class="btn primary">✅ 確認發送</button>
+      <button type="button" id="tradeVoiceRetry" class="btn ghost">🔄 重錄</button>
+      <button type="button" id="tradeVoiceCancel" class="btn ghost">✕ 取消</button>
+    </div>
+  </div>
+  <form id="tradeAiForm" class="ai-input-row">
+    <button type="button" id="tradeAiMic" class="ai-mic-btn" title="語音說話（先確認再發送）">🎙️</button>
+    <input id="tradeAiInput" placeholder="語音或輸入指令（如：買入 10 股 NVDA）" autocomplete="off">
+    <button type="submit" class="btn small">發送</button>
+  </form>
+</aside>
+</div>
+
+<!-- Fullscreen Immersive Game-Style Voice Investment Mode (不问凡尘 style) -->
+<div id="aiFullscreenOverlay" class="ai-fs-overlay hidden" role="dialog" aria-modal="true" aria-label="全屏 AI 語音投資互動">
+  <div class="ai-fs-bg">
+    <div id="fsAvatarStage" class="ai-avatar-stage"></div>
+  </div>
+  <div class="ai-fs-vignette"></div>
+
+  <div class="ai-fs-top">
+    <div class="ai-fs-hud-group" id="fsIndexHud">
+      <div class="ai-fs-pill"><span class="muted">標普 500</span><strong>—</strong></div>
+      <div class="ai-fs-pill"><span class="muted">納斯達克</span><strong>—</strong></div>
+      <div class="ai-fs-pill" id="fsEquityPill"><span class="muted">總資產</span><strong>USD 1,000,000.00</strong></div>
+    </div>
+    <div class="ai-fs-hud-group">
+      <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
+      <button type="button" id="fsMuteBtn" class="btn ghost small">🔊 語音開</button>
+      <button type="button" id="fsExitBtn" class="btn small">✕ 退出全屏 (Esc)</button>
+    </div>
+  </div>
+
+  <div class="ai-fs-mid">
+    <div class="ai-fs-holdings">
+      <h4><span>即時持倉 &amp; 回報</span><span id="fsReturnTag" class="muted">0.00%</span></h4>
+      <div id="fsHoldingsList"><div class="muted" style="font-size:12px">暫無持倉，用語音說「買入 10 股 AAPL」試試！</div></div>
+    </div>
+  </div>
+
+  <div class="ai-fs-bottom">
+    <div id="fsVoiceConfirm" class="ai-voice-confirm hidden" style="border-radius:12px">
+      <div class="ai-voice-confirm-label">🎙️ 語音已識別（未自動發送，請點擊確認）：</div>
+      <div id="fsVoiceConfirmText" class="ai-voice-confirm-text"></div>
+      <div class="ai-voice-confirm-actions">
+        <button type="button" id="fsVoiceSend" class="btn primary">✅ 確認發送指令</button>
+        <button type="button" id="fsVoiceRetry" class="btn ghost">🔄 重新錄音</button>
+        <button type="button" id="fsVoiceCancel" class="btn ghost">✕ 取消</button>
+      </div>
+    </div>
+
+    <div class="ai-fs-dialogue">
+      <div class="ai-fs-speaker">
+        <span>Evelyn · 香港私人理財顧問</span>
+        <span class="muted" style="font-weight:400">免鍵盤全語音模式 · 按 Esc 退出</span>
+      </div>
+      <div id="fsSubtitle" class="ai-fs-subtitle">歡迎回到 VIP 專櫃！您可以直接點擊下方語音按鈕告訴我想買賣的美股，錄完後確認再發送，全程無需鍵盤。</div>
+    </div>
+
+    <div class="ai-fs-controls">
+      <button type="button" id="fsMicBtn" class="ai-fs-mic-big" data-full-label="🎙️ 點擊語音說話（先確認再發送）">🎙️ 點擊語音說話（先確認再發送）</button>
+      <div class="ai-fs-quick">
+        <button type="button" class="chip" data-trade-ai="看標普和納斯達克大盤">標普 / 納指</button>
+        <button type="button" class="chip" data-trade-ai="分析我的持倉和回報">持倉體檢</button>
+        <button type="button" class="chip" data-trade-ai="買入 10 股 AAPL">買 10 股 AAPL</button>
+        <button type="button" class="chip" data-trade-ai="買入 10 股 NVDA">買 10 股 NVDA</button>
+        <button type="button" class="chip" data-trade-ai="賣出 10 股 AAPL">賣 10 股 AAPL</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <div id="pwModal" class="modal hidden">
   <div class="modal-box">
@@ -221,7 +327,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/app.js?v=20261113a"></script>
+<script src="/static/ai-agent.js?v=20261216b"></script>
+<script src="/static/app.js?v=20261216b"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>

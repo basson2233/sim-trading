@@ -377,6 +377,15 @@ async function confirmReasonOrder(ev) {
       ? `✅ 已成交：${SIDE[o.side]} ${o.symbol} ${fmt(o.qty, 0)} 股 @ ${fmtPx(o.fill_price)}`
       : `⏳ 限價單已提交，等待成交（${SIDE[o.side]} ${fmt(o.qty, 0)} 股 @ ${fmtPx(o.limit_price)}）`;
     refreshAccount();
+    if (tradeAiCtrl && aiCompanionOn) {
+      tradeAiCtrl.setAction("analyzing");
+      const verb = o.side === "BUY" ? "買入" : "賣出";
+      const note = o.status === "FILLED"
+        ? `收到您剛${verb} ${fmt(o.qty, 0)} 股 ${o.symbol}（成交價 $${fmtPx(o.fill_price)}），已為您更新下方持倉與回報率！`
+        : `已收到您的 ${o.symbol} 限價掛單，到價將自動撮合成交。`;
+      tradeAiCtrl.appendMessage("assistant", note);
+      tradeAiCtrl.speak(note);
+    }
   } catch (e) {
     msg.className = "msg err";
     msg.textContent = "❌ " + e.message;
@@ -404,6 +413,7 @@ function renderSummary(p) {
     <span>總回報率</span><span class="${cls(t.return_pct)}">${pct(t.return_pct)}</span>
     <span>初始資金</span><span>USD ${fmt(t.initial)}</span></div></div>` +
     usdAccounts.map(acctCard).join("");
+  syncFullscreenPortfolio(p);
 }
 function renderPositions(p) {
   const rows = p.positions.map((x) => `<tr>
@@ -545,7 +555,178 @@ function seg(id, key, after) {
     $$(`${id} button`).forEach((x) => x.classList.toggle("on", x === b)); state[key] = b.dataset.v; after && after();
   });
 }
-function refreshAll() { refreshAccount(); loadSymbol(state.symbol); }
+function refreshAll() { refreshAccount(); loadSymbol(state.symbol); loadIndices(); }
+
+// ---------------------------------------------------------------- US Indices (S&P 500 + NASDAQ)
+async function loadIndices() {
+  const bar = $("#indexBar");
+  if (!bar) return;
+  try {
+    const data = await api("/api/indices");
+    const list = data.indices || [];
+    if (!list.length) return;
+    bar.innerHTML = list.map((idx) => {
+      const c = cls(idx.change);
+      const srcTag = idx.source === "yahoo" ? "Yahoo 實時" : "模擬指數";
+      return `<div class="index-card">
+        <div>
+          <div class="idx-title">${esc(idx.name_zh)} <span class="muted">(${esc(idx.name_en)})</span></div>
+          <div class="idx-sub">${esc(idx.symbol)} · ${srcTag}</div>
+        </div>
+        <div class="idx-nums">
+          <span class="idx-px ${c}">${fmt(idx.price, 2)}</span>
+          <span class="idx-chg ${c}">${sign(idx.change)}${fmt(idx.change, 2)} (${pct(idx.change_pct)})</span>
+        </div>
+      </div>`;
+    }).join("");
+    syncFullscreenIndices(list);
+  } catch {}
+}
+
+function syncFullscreenIndices(list) {
+  const hud = $("#fsIndexHud");
+  if (!hud || !list || !list.length) return;
+  const eqHtml = state.portfolio && state.portfolio.total
+    ? `<div class="ai-fs-pill" id="fsEquityPill"><span class="muted">總資產</span><strong>USD ${fmt(state.portfolio.total.equity)}</strong><span class="${cls(state.portfolio.total.return_pct)}">${pct(state.portfolio.total.return_pct)}</span></div>`
+    : `<div class="ai-fs-pill" id="fsEquityPill"><span class="muted">總資產</span><strong>USD 1,000,000.00</strong></div>`;
+  hud.innerHTML = list.map((idx) => {
+    const c = cls(idx.change);
+    return `<div class="ai-fs-pill"><span class="muted">${esc(idx.name_zh)}</span><strong class="${c}">${fmt(idx.price, 2)}</strong><span class="${c}">${pct(idx.change_pct)}</span></div>`;
+  }).join("") + eqHtml;
+}
+
+function syncFullscreenPortfolio(p) {
+  if (!p || !p.total) return;
+  const eqPill = $("#fsEquityPill");
+  if (eqPill) {
+    eqPill.innerHTML = `<span class="muted">總資產</span><strong>USD ${fmt(p.total.equity)}</strong><span class="${cls(p.total.return_pct)}">${pct(p.total.return_pct)}</span>`;
+  }
+  const retTag = $("#fsReturnTag");
+  if (retTag) {
+    retTag.className = cls(p.total.return_pct);
+    retTag.textContent = `回報 ${pct(p.total.return_pct)}`;
+  }
+  const listEl = $("#fsHoldingsList");
+  if (listEl) {
+    const pos = p.positions || [];
+    listEl.innerHTML = pos.length
+      ? pos.map((x) => `<div class="ai-fs-pos-row">
+          <div><b>${esc(x.symbol)}</b> <span class="muted">${fmt(x.qty, 0)} 股</span></div>
+          <div style="text-align:right"><div>$${fmt(x.market_value)}</div><div class="${cls(x.unrealized_pnl)}" style="font-size:11px">${sign(x.unrealized_pnl)}${fmt(x.unrealized_pnl)} (${pct(x.unrealized_pnl_pct)})</div></div>
+        </div>`).join("")
+      : `<div class="muted" style="font-size:12px">暫無持倉，用語音說「買入 10 股 AAPL」試試！</div>`;
+  }
+}
+
+// ---------------------------------------------------------------- Synchronized AI Companion (Static -> Lip-Sync + Fullscreen)
+let aiCompanionOn = localStorage.getItem("simAiOpen") !== "0";
+let aiFullscreenOn = false;
+let tradeAiCtrl = null;
+
+function applyAiCompanionUi() {
+  const shell = $("#workspaceShell");
+  const side = $("#aiSidebar");
+  const btn = $("#aiToggleBtn");
+  if (!shell || !side || !btn) return;
+  shell.classList.toggle("with-ai", aiCompanionOn);
+  side.classList.toggle("hidden", !aiCompanionOn);
+  btn.classList.toggle("on", aiCompanionOn);
+  btn.textContent = aiCompanionOn ? "🎙️ AI 互動：開" : "🎙️ AI 互動：關";
+  setTimeout(() => drawChart(), 50);
+}
+
+function setAiFullscreen(open) {
+  aiFullscreenOn = open;
+  const overlay = $("#aiFullscreenOverlay");
+  if (!overlay) return;
+  overlay.classList.toggle("hidden", !open);
+  document.body.style.overflow = open ? "hidden" : "";
+  if (open && state.portfolio) {
+    syncFullscreenPortfolio(state.portfolio);
+    loadIndices();
+  }
+}
+
+async function sendTradeAiMessage(text) {
+  if (!tradeAiCtrl) return;
+  tradeAiCtrl.appendMessage("user", text);
+  tradeAiCtrl.setAction("analyzing");
+  try {
+    const res = await api("/api/ai/chat", {method: "POST", body: {message: text}});
+    tradeAiCtrl.appendMessage("assistant", res.reply || "已處理您的請求。", !!res.is_risk_warning);
+    if (res.portfolio_updated) {
+      refreshAccount();
+      loadIndices();
+    }
+    tradeAiCtrl.speak(res.reply, res.is_risk_warning ? "warning" : "speaking");
+  } catch (err) {
+    tradeAiCtrl.setAction("warning");
+    tradeAiCtrl.appendMessage("assistant", "❌ " + err.message, true);
+  }
+}
+
+function wireAiCompanion() {
+  const btn = $("#aiToggleBtn");
+  if (!btn || typeof window.createAiAdvisorController !== "function") return;
+  tradeAiCtrl = window.createAiAdvisorController({
+    stageEls: [$("#tradeAvatarStage"), $("#fsAvatarStage")],
+    badgeEls: [$("#tradeAiBadge"), $("#fsAiBadge")],
+    chatEl: $("#tradeAiChat"),
+    subtitleEl: $("#fsSubtitle"),
+    formEl: $("#tradeAiForm"),
+    inputEl: $("#tradeAiInput"),
+    micBtnEls: [$("#tradeAiMic"), $("#fsMicBtn")],
+    muteBtnEls: [$("#tradeAiMute"), $("#fsMuteBtn")],
+    confirmWrapEls: [$("#tradeVoiceConfirm"), $("#fsVoiceConfirm")],
+    confirmTextEls: [$("#tradeVoiceConfirmText"), $("#fsVoiceConfirmText")],
+    confirmSendEls: [$("#tradeVoiceSend"), $("#fsVoiceSend")],
+    confirmRetryEls: [$("#tradeVoiceRetry"), $("#fsVoiceRetry")],
+    confirmCancelEls: [$("#tradeVoiceCancel"), $("#fsVoiceCancel")],
+    defaultMuted: false,
+    onSend: sendTradeAiMessage,
+  });
+  tradeAiCtrl.appendMessage("assistant", "您好！我是 Evelyn。平時我會安靜待命，只有回覆您時才會開口說話；點擊麥克風說話後可先確認再發送，按 F 鍵或「全屏」即可免鍵盤沉浸式投資！");
+  fetch("/api/ai/status").then((r) => r.json()).then((st) => {
+    const el = $("#aiModeStatus");
+    if (el && st && st.label) {
+      el.textContent = st.label;
+      el.style.color = st.connected ? "var(--up)" : "var(--warn)";
+    }
+  }).catch(() => {});
+  btn.addEventListener("click", () => {
+    aiCompanionOn = !aiCompanionOn;
+    localStorage.setItem("simAiOpen", aiCompanionOn ? "1" : "0");
+    if (!aiCompanionOn && tradeAiCtrl) tradeAiCtrl.stopSpeak();
+    applyAiCompanionUi();
+  });
+  if ($("#aiFsTopBtn")) $("#aiFsTopBtn").addEventListener("click", () => setAiFullscreen(!aiFullscreenOn));
+  if ($("#tradeAiFsBtn")) $("#tradeAiFsBtn").addEventListener("click", () => setAiFullscreen(true));
+  if ($("#fsExitBtn")) $("#fsExitBtn").addEventListener("click", () => setAiFullscreen(false));
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (e.key === "Escape" && aiFullscreenOn) {
+      setAiFullscreen(false);
+      return;
+    }
+    if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "TEXTAREA") {
+      e.preventDefault();
+      setAiFullscreen(!aiFullscreenOn);
+    }
+  });
+
+  $$("[data-trade-ai]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (!aiCompanionOn && !aiFullscreenOn) {
+        aiCompanionOn = true;
+        localStorage.setItem("simAiOpen", "1");
+        applyAiCompanionUi();
+      }
+      sendTradeAiMessage(chip.getAttribute("data-trade-ai"));
+    });
+  });
+  applyAiCompanionUi();
+}
 
 // ---------------------------------------------------------------- symbol autocomplete
 let suggestTimer = null, suggestItems = [], suggestIdx = -1, suggestReq = 0;
@@ -779,9 +960,10 @@ if ($("#nameForm")) $("#nameForm").addEventListener("submit", changeUsername);
   cv.addEventListener("mouseleave", () => drawChart());
   window.addEventListener("resize", () => drawChart());
   window.addEventListener("hashchange", route);
+  wireAiCompanion();
   route();
   api("/api/auth/me").then((me) => { applyMe(me); refreshAll(); fetchMarketSession(); loadHotSymbols(); });
-  setInterval(() => { if (!state.user) return; refreshQuote(); refreshAccount();
+  setInterval(() => { if (!state.user) return; refreshQuote(); refreshAccount(); loadIndices();
     if (!$("#tab-leaderboard").classList.contains("hidden")) loadLeaderboard(); }, 15000);
   setInterval(() => { if (!state.user) return; fetchMarketSession(); }, 60000);
   setInterval(() => { if (!state.user) return; loadHotSymbols(); }, 240000);

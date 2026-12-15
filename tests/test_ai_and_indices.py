@@ -1,0 +1,197 @@
+"""Tests for S&P 500 / NASDAQ indices endpoint and AI Video Advisor endpoints."""
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ai_env(monkeypatch):
+    """Keep unit tests deterministic without hitting live local Ollama/Gemini."""
+    monkeypatch.setenv("OLLAMA_URL", "")
+    monkeypatch.setenv("OLLAMA_MODEL", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("MOSS_API_KEY", "")
+    monkeypatch.setenv("MOSS_API_URL", "https://studio.mosi.cn/api/v1/audio/speech")
+
+
+def _authed_client(feed):
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    c = TestClient(app, follow_redirects=False)
+    r = c.post(
+        "/api/auth/register",
+        json={
+            "email": "aitest@example.com",
+            "password": "correct-horse-1",
+            "password_confirm": "correct-horse-1",
+        },
+    )
+    assert r.status_code == 200
+    return c
+
+
+def test_indices_requires_auth_and_returns_sp500_nasdaq(feed):
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    anon = TestClient(app, follow_redirects=False)
+    assert anon.get("/api/indices").status_code == 401
+
+    c = _authed_client(feed)
+    r = c.get("/api/indices")
+    assert r.status_code == 200
+    indices = r.json()["indices"]
+    assert len(indices) == 2
+    assert indices[0]["symbol"] == "^GSPC"
+    assert indices[1]["symbol"] == "^IXIC"
+
+
+def test_register_assist_prefill_and_video_action(feed):
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    c = TestClient(app, follow_redirects=False)
+    r = c.post("/api/ai/register-assist", json={"message": "幫我填寫開戶資料，用戶名 Alex_HKU"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["action"] == "analyzing"
+    assert data["prefill"]["username"] == "Alex_HKU"
+
+
+def test_ai_chat_executes_us_order_and_warns_on_concentration(feed):
+    c = _authed_client(feed)
+
+    # Buy small AAPL position -> analyzing action, no risk warning
+    r1 = c.post("/api/ai/chat", json={"message": "買入 10 股 AAPL"})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["portfolio_updated"] is True
+    assert d1["is_risk_warning"] is False
+    assert d1["action"] == "analyzing"
+
+    # Buy concentrated NVDA position (>50% of $1M -> >$500k; SimFeed NVDA ~150 -> 4000 shares ~$600k)
+    r2 = c.post("/api/ai/chat", json={"message": "買入 4000 股 NVDA"})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["portfolio_updated"] is True
+    assert d2["is_risk_warning"] is True
+    assert d2["action"] == "warning"
+
+    # Static advisor portrait & lip-sync frames are reachable
+    for fname in ("idle.jpg", "talk1.jpg", "talk2.jpg"):
+        img = c.get(f"/static/images/advisor/{fname}")
+        assert img.status_code == 200, fname
+
+
+def test_ai_chat_natural_chinese_sell_all_and_company_names(feed):
+    c = _authed_client(feed)
+
+    # Buy using Chinese numerals + Chinese company name
+    r_buy1 = c.post("/api/ai/chat", json={"message": "买入十股苹果"})
+    assert r_buy1.status_code == 200
+    assert r_buy1.json()["portfolio_updated"] is True
+
+    r_buy2 = c.post("/api/ai/chat", json={"message": "买 20 股英伟达"})
+    assert r_buy2.status_code == 200
+    assert r_buy2.json()["portfolio_updated"] is True
+
+    # Sell half of NVDA
+    r_half = c.post("/api/ai/chat", json={"message": "卖出一半英伟达"})
+    assert r_half.status_code == 200
+    assert r_half.json()["portfolio_updated"] is True
+    pf_mid = c.get("/api/me/portfolio").json()
+    nvda_mid = next(p for p in pf_mid["positions"] if p["symbol"] == "NVDA")
+    assert int(nvda_mid["qty"]) == 10
+
+    # Sell ALL stocks ("卖出全部股票")
+    r_all = c.post("/api/ai/chat", json={"message": "卖出全部股票"})
+    assert r_all.status_code == 200
+    d_all = r_all.json()
+    assert d_all["portfolio_updated"] is True
+    assert "AAPL" in d_all["reply"] and "NVDA" in d_all["reply"]
+    pf_end = c.get("/api/me/portfolio").json()
+    assert pf_end["positions"] == []
+
+
+def test_gemini_function_calling_loop(feed, monkeypatch):
+    """Verify multi-turn Gemini 2.5 Flash Function Calling executes real engine orders."""
+    c = _authed_client(feed)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+
+    st = c.get("/api/ai/status").json()
+    assert st["connected"] is True
+    assert st["model"] == "gemini-2.5-flash"
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, json=None, timeout=15):
+        calls.append(json)
+        if len(calls) == 1:
+            return FakeResp({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "functionCall": {
+                                "name": "place_us_order",
+                                "args": {"symbol": "MSFT", "side": "BUY", "qty": 5, "reason": "穩健配置"},
+                            }
+                        }],
+                    }
+                }]
+            })
+        return FakeResp({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": "已按您的需求為您買入 5 股微軟 (MSFT)，目前組合結構非常穩健！"}],
+                }
+            }]
+        })
+
+    monkeypatch.setattr("app.ai_agent.requests.post", fake_post)
+    r = c.post("/api/ai/chat", json={"message": "我想穩健一點，幫我配置點微軟"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ai_mode"] == "gemini-2.5-flash"
+    assert data["portfolio_updated"] is True
+    assert "place_us_order" in data["tools_used"]
+    assert "MSFT" in data["reply"]
+
+    pf = c.get("/api/me/portfolio").json()
+    msft = next(p for p in pf["positions"] if p["symbol"] == "MSFT")
+    assert int(msft["qty"]) == 5
+
+
+def test_moss_tts_nano_proxy(feed, monkeypatch):
+    """Verify /api/ai/tts returns 503 when unconfigured and streams audio when MOSS is configured."""
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    c = TestClient(app, follow_redirects=False)
+
+    monkeypatch.delenv("MOSS_API_KEY", raising=False)
+    monkeypatch.setenv("MOSS_API_URL", "https://studio.mosi.cn/api/v1/audio/speech")
+    assert c.post("/api/ai/tts", json={"text": "你好"}).status_code == 503
+
+    monkeypatch.setenv("MOSS_API_KEY", "fake-moss-key")
+
+    class FakeAudioResp:
+        status_code = 200
+        content = b"RIFF....WAVEfmt "
+        headers = {"content-type": "audio/wav"}
+
+    monkeypatch.setattr("app.ai_agent.requests.post", lambda *a, **kw: FakeAudioResp())
+    r = c.post("/api/ai/tts", json={"text": "歡迎來到私人銀行專櫃"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("audio/wav")
+    assert r.content == b"RIFF....WAVEfmt "
+
+    st = c.get("/api/ai/status").json()
+    assert st["tts_connected"] is True
+    assert st["tts_model"] == "moss-tts-nano"
+
+
+

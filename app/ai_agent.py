@@ -1,0 +1,866 @@
+"""AI Advisor agent for sim-trading:
+- Brain priority:
+  1. Local Ollama (OLLAMA_URL + OLLAMA_MODEL, e.g. qwen3.8:27b) with native Function Calling
+  2. Google Gemini 2.5 Flash (GEMINI_API_KEY) with native Function Calling
+  3. Local natural Chinese/English rule fallback when no LLM is reachable
+- Voice TTS:
+  - OpenMOSS MOSS-TTS-Nano (local ONNX CPU server or MOSI cloud API) with browser WebSpeech fallback.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any
+
+import requests
+
+from .engine import Engine, TradingError
+from .symbols import SymbolError, normalize
+from .universe import UNIVERSE
+
+GEMINI_MODEL = "gemini-2.5-flash"
+
+INDEX_SYMBOLS = [
+    ("^GSPC", "標普 500", "S&P 500", 5950.0),
+    ("^IXIC", "納斯達克", "NASDAQ", 19400.0),
+]
+
+HIGH_VOL_SYMBOLS = {"NVDA", "TSLA", "AMD", "META", "PLTR", "COIN", "BABA", "PDD", "NFLX", "NIO", "LI", "XPEV"}
+KNOWN_TICKERS = {row["symbol"] for row in UNIVERSE}
+
+_NAME_ALIASES: list[tuple[str, str]] = [
+    ("蘋果", "AAPL"), ("苹果", "AAPL"), ("apple", "AAPL"),
+    ("英偉達", "NVDA"), ("英伟达", "NVDA"), ("輝達", "NVDA"), ("辉达", "NVDA"), ("nvidia", "NVDA"),
+    ("微軟", "MSFT"), ("微软", "MSFT"), ("microsoft", "MSFT"),
+    ("谷歌", "GOOGL"), ("google", "GOOGL"), ("alphabet", "GOOGL"),
+    ("亞馬遜", "AMZN"), ("亚马逊", "AMZN"), ("amazon", "AMZN"),
+    ("特斯拉", "TSLA"), ("tesla", "TSLA"),
+    ("meta", "META"), ("臉書", "META"), ("脸书", "META"),
+    ("摩根大通", "JPM"), ("jpmorgan", "JPM"),
+    ("強生", "JNJ"), ("强生", "JNJ"),
+    ("可口可樂", "KO"), ("可口可乐", "KO"),
+    ("標普", "SPY"), ("标普", "SPY"),
+    ("納指", "QQQ"), ("纳指", "QQQ"), ("納斯達克", "QQQ"), ("纳斯达克", "QQQ"),
+    ("道瓊斯", "DIA"), ("道琼斯", "DIA"),
+    ("阿里巴巴", "BABA"), ("阿里", "BABA"),
+    ("拼多多", "PDD"),
+    ("博通", "AVGO"),
+    ("超微", "AMD"),
+    ("奈飛", "NFLX"), ("奈飞", "NFLX"), ("netflix", "NFLX"),
+    ("伯克希爾", "BRK-B"), ("伯克希尔", "BRK-B"),
+    ("沃爾瑪", "WMT"), ("沃尔玛", "WMT"),
+    ("好市多", "COST"),
+    ("寶潔", "PG"), ("宝洁", "PG"),
+]
+for _row in UNIVERSE:
+    if _row.get("name_zh"):
+        _NAME_ALIASES.append((_row["name_zh"], _row["symbol"]))
+_NAME_ALIASES.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+
+def get_gemini_api_key() -> str:
+    return (os.environ.get("GEMINI_API_KEY") or os.environ.get("VITE_GEMINI_API_KEY") or "").strip()
+
+
+def get_ollama_config() -> dict:
+    url = (os.environ.get("OLLAMA_URL") or "").strip().rstrip("/")
+    model = (os.environ.get("OLLAMA_MODEL") or "").strip()
+    enabled = bool(url and model)
+    return {"enabled": enabled, "url": url, "model": model}
+
+
+def get_moss_config() -> dict:
+    api_key = (os.environ.get("MOSS_API_KEY") or os.environ.get("VITE_MOSS_API_KEY") or "").strip()
+    api_url = (
+        os.environ.get("MOSS_API_URL")
+        or os.environ.get("VITE_MOSS_API_ENDPOINT")
+        or "https://studio.mosi.cn/api/v1/audio/speech"
+    ).strip()
+    model = (os.environ.get("MOSS_MODEL") or os.environ.get("VITE_MOSS_MODEL") or "moss-tts-nano").strip()
+    voice = (os.environ.get("MOSS_VOICE") or "zh_1").strip()
+    is_self_hosted = bool(api_url) and ("studio.mosi.cn" not in api_url)
+    enabled = bool(api_key) or is_self_hosted
+    return {
+        "enabled": enabled,
+        "api_key": api_key,
+        "api_url": api_url,
+        "model": model,
+        "voice": voice,
+    }
+
+
+def synthesize_moss_tts(text: str) -> tuple[bytes, str] | None:
+    """Synthesize speech via OpenMOSS moss-tts-nano (cloud API or local server)."""
+    cfg = get_moss_config()
+    if not cfg["enabled"]:
+        return None
+    clean = (text or "").strip()[:300]
+    if not clean:
+        return None
+    headers = {"Content-Type": "application/json"}
+    if cfg["api_key"]:
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+    payload = {
+        "model": cfg["model"],
+        "input": clean,
+        "voice": cfg["voice"],
+    }
+    try:
+        resp = requests.post(cfg["api_url"], headers=headers, json=payload, timeout=30)
+        if resp.status_code != 200 or not resp.content:
+            return None
+        ctype = resp.headers.get("content-type", "audio/wav").split(";")[0].strip()
+        if not ctype.startswith("audio/"):
+            ctype = "audio/wav"
+        return resp.content, ctype
+    except Exception:
+        return None
+
+
+def get_ai_status() -> dict:
+    ollama = get_ollama_config()
+    gemini_key = get_gemini_api_key()
+    moss = get_moss_config()
+
+    if ollama["enabled"]:
+        connected = True
+        model = ollama["model"]
+        llm_label = f"Ollama ({ollama['model']})"
+    elif gemini_key:
+        connected = True
+        model = GEMINI_MODEL
+        llm_label = f"Gemini {GEMINI_MODEL}"
+    else:
+        connected = False
+        model = "local-fallback"
+        llm_label = "本地指令引擎"
+
+    tts_label = f"MOSS ({moss['model']})" if moss["enabled"] else "瀏覽器語音"
+    return {
+        "connected": connected,
+        "model": model,
+        "tts_connected": moss["enabled"],
+        "tts_model": moss["model"] if moss["enabled"] else "webspeech",
+        "label": f"{llm_label} · {tts_label}",
+    }
+
+
+def _strip_think(text: str) -> str:
+    return re.sub(r"<think>[\s\S]*?</think>", "", text or "").strip()
+
+
+def _parse_cn_number(token: str) -> int | None:
+    token = (token or "").strip()
+    if not token:
+        return None
+    if token.isdigit():
+        return int(token)
+    digit_map = {"零": 0, "一": 1, "二": 2, "兩": 2, "两": 2, "三": 3, "四": 4,
+                 "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    unit_map = {"十": 10, "百": 100, "千": 1000}
+    total = 0
+    current = 0
+    matched_any = False
+    for ch in token:
+        if ch in digit_map:
+            current = digit_map[ch]
+            matched_any = True
+        elif ch in unit_map:
+            unit = unit_map[ch]
+            if current == 0:
+                current = 1
+            total += current * unit
+            current = 0
+            matched_any = True
+        else:
+            return None
+    total += current
+    return total if matched_any and total > 0 else None
+
+
+def _find_mentioned_symbols(text: str) -> list[str]:
+    found: list[str] = []
+    upper = text.upper()
+    for m in re.finditer(r"\b([A-Z]{1,5}(?:-[A-Z])?)\b", upper):
+        sym = m.group(1)
+        if sym in KNOWN_TICKERS and sym not in found:
+            found.append(sym)
+    lower = text.lower()
+    for alias, sym in _NAME_ALIASES:
+        if alias.lower() in lower and sym not in found:
+            found.append(sym)
+    return found
+
+
+def fetch_us_indices(feed: Any) -> list[dict]:
+    results = []
+    for sym, name_zh, name_en, anchor in INDEX_SYMBOLS:
+        try:
+            q = feed.quote(sym)
+            results.append({
+                "symbol": sym,
+                "name_zh": name_zh,
+                "name_en": name_en,
+                "price": round(float(q.price), 2),
+                "prev_close": round(float(q.prev_close), 2),
+                "change": round(float(q.change), 2),
+                "change_pct": round(float(q.change_pct), 2),
+                "source": q.source,
+                "session": q.session,
+            })
+        except Exception:
+            results.append({
+                "symbol": sym,
+                "name_zh": name_zh,
+                "name_en": name_en,
+                "price": anchor,
+                "prev_close": anchor,
+                "change": 0.0,
+                "change_pct": 0.0,
+                "source": "simulated",
+                "session": "RTH",
+            })
+    return results
+
+
+def _assess_concentration(portfolio: dict) -> tuple[bool, str | None, float]:
+    total = portfolio.get("total") or {}
+    equity = max(float(total.get("equity") or 1), 1.0)
+    for pos in portfolio.get("positions") or []:
+        sym = pos.get("symbol") or ""
+        mv = float(pos.get("market_value") or 0)
+        weight_pct = (mv / equity) * 100.0
+        if sym in HIGH_VOL_SYMBOLS and weight_pct > 50.0:
+            return True, sym, round(weight_pct, 1)
+    return False, None, 0.0
+
+
+# ---------------------------------------------------------------------------
+# Shared Tool Schemas (OpenAI / Ollama format + Gemini format)
+# ---------------------------------------------------------------------------
+OPENAI_TRADING_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "place_us_order",
+            "description": "買入或賣出指定美股/ETF（市價單或限價單）。若用戶說金額，先用 get_stock_quote 查現價再換算股數下單。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "美股代號，例如 AAPL, NVDA, TSLA, SPY, QQQ"},
+                    "side": {"type": "string", "enum": ["BUY", "SELL"], "description": "BUY 買入或 SELL 賣出"},
+                    "qty": {"type": "integer", "description": "股數（正整數）"},
+                    "order_type": {"type": "string", "enum": ["MARKET", "LIMIT"], "description": "訂單類型，預設 MARKET"},
+                    "limit_price": {"type": "number", "description": "僅限價單必填"},
+                    "reason": {"type": "string", "description": "簡短中文交易理由"},
+                },
+                "required": ["symbol", "side", "qty"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sell_all_positions",
+            "description": "賣出用戶當前帳戶內的全部可賣美股持倉（一鍵清倉）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"reason": {"type": "string", "description": "清倉理由"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_portfolio_summary",
+            "description": "查詢用戶最新的總資產、現金、全部持倉明細、未實現盈虧、總回報率及集中度風險。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market_indices",
+            "description": "查詢最新標普 500 (^GSPC) 與納斯達克 (^IXIC) 指數點位與漲跌幅。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_stock_quote",
+            "description": "查詢單隻美股最新實時/模擬報價與漲跌幅。",
+            "parameters": {
+                "type": "object",
+                "properties": {"symbol": {"type": "string", "description": "美股代號，如 AAPL, NVDA"}},
+                "required": ["symbol"],
+            },
+        },
+    },
+]
+
+OPENAI_REGISTER_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "prefill_registration",
+            "description": "當用戶要求幫忙填寫開戶表單或說出想要的用戶名/電郵時調用，自動把用戶名與電郵填入註冊表單。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "username": {"type": "string", "description": "用戶名，例如 Alex_HKU"},
+                    "email": {"type": "string", "description": "電郵地址"},
+                },
+                "required": ["username", "email"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_stock_quote",
+            "description": "查詢任意美股最新實時/模擬股價與漲跌幅（如蘋果 AAPL、英偉達 NVDA、特斯拉 TSLA）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"symbol": {"type": "string", "description": "美股代號，如 AAPL"}},
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market_indices",
+            "description": "查詢標普 500 與納斯達克指數最新漲跌。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+GEMINI_TRADING_TOOLS = [
+    {
+        "function_declarations": [
+            {
+                "name": t["function"]["name"],
+                "description": t["function"]["description"],
+                "parameters": t["function"]["parameters"],
+            }
+            for t in OPENAI_TRADING_TOOLS
+        ]
+    }
+]
+
+
+def _execute_tool(
+    name: str,
+    args: dict,
+    engine: Engine | None,
+    feed: Any,
+    username: str | None,
+) -> tuple[dict, bool]:
+    if name == "place_us_order" and engine and username:
+        raw_sym = str(args.get("symbol") or "").strip().upper()
+        side = str(args.get("side") or "BUY").upper()
+        qty = max(1, int(args.get("qty") or 1))
+        order_type = str(args.get("order_type") or "MARKET").upper()
+        limit_price = args.get("limit_price")
+        reason = str(args.get("reason") or "AI 客戶經理代下單")
+        try:
+            sym = normalize(raw_sym)
+            res = engine.place_order(
+                username, sym, side, order_type, qty,
+                float(limit_price) if limit_price is not None else None,
+                reason=reason,
+            )
+            return {"ok": True, "order": res}, True
+        except (TradingError, SymbolError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}, False
+
+    if name == "sell_all_positions" and engine and username:
+        pf = engine.portfolio(username)
+        sellable = [p for p in (pf.get("positions") or []) if float(p.get("available_qty") or 0) > 0]
+        if not sellable:
+            return {"ok": True, "sold": [], "message": "目前沒有可賣出的美股持倉"}, False
+        sold = []
+        errs = []
+        reason = str(args.get("reason") or "AI 語音指令：賣出全部股票")
+        for pos in sellable:
+            qty = int(float(pos["available_qty"]))
+            try:
+                sold.append(engine.place_order(username, pos["symbol"], "SELL", "MARKET", qty, reason=reason))
+            except (TradingError, SymbolError) as exc:
+                errs.append(f"{pos['symbol']}: {exc}")
+        return {"ok": len(sold) > 0, "sold": sold, "errors": errs}, len(sold) > 0
+
+    if name == "get_portfolio_summary" and engine and username:
+        pf = engine.portfolio(username)
+        warn, sym, pct = _assess_concentration(pf)
+        return {
+            "total": pf.get("total"),
+            "positions": pf.get("positions"),
+            "concentration_warning": warn,
+            "concentration_symbol": sym,
+            "concentration_pct": pct,
+        }, False
+
+    if name == "get_market_indices":
+        return {"indices": fetch_us_indices(feed)}, False
+
+    if name == "get_stock_quote":
+        raw_sym = str(args.get("symbol") or "AAPL").strip().upper()
+        try:
+            sym = normalize(raw_sym)
+            q = engine._quote(sym) if engine else feed.quote(sym)
+            return {"ok": True, "quote": q.to_dict()}, False
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, False
+
+    return {"ok": False, "error": f"Unknown tool: {name}"}, False
+
+
+# ---------------------------------------------------------------------------
+# Local Ollama Native Tool-Calling Loop
+# ---------------------------------------------------------------------------
+def _run_ollama_loop(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    tools: list[dict],
+    tool_executor,
+    ollama_cfg: dict,
+) -> tuple[str | None, list[str]]:
+    url = f"{ollama_cfg['url']}/api/chat"
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    tools_used: list[str] = []
+
+    try:
+        for _ in range(4):
+            payload = {
+                "model": ollama_cfg["model"],
+                "messages": messages,
+                "tools": tools,
+                "stream": False,
+                "think": False,
+                "options": {"temperature": 0.35, "num_predict": 260},
+            }
+            resp = requests.post(url, json=payload, timeout=45)
+            if resp.status_code != 200:
+                return None, tools_used
+            msg = resp.json().get("message") or {}
+            messages.append(msg)
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                reply = _strip_think(msg.get("content") or "")
+                return (reply or None), tools_used
+
+            for call in tool_calls:
+                fn = call.get("function") or {}
+                fn_name = fn.get("name", "")
+                fn_args = fn.get("arguments") or {}
+                if isinstance(fn_args, str):
+                    try:
+                        fn_args = json.loads(fn_args)
+                    except Exception:
+                        fn_args = {}
+                tools_used.append(fn_name)
+                out = tool_executor(fn_name, fn_args)
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps(out, ensure_ascii=False),
+                })
+    except Exception:
+        return None, tools_used
+
+    return None, tools_used
+
+
+# ---------------------------------------------------------------------------
+# Gemini 2.5 Flash Native Tool-Calling Loop
+# ---------------------------------------------------------------------------
+def _run_gemini_agent_loop(
+    engine: Engine,
+    feed: Any,
+    username: str,
+    user_message: str,
+    api_key: str,
+) -> dict | None:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    pf_init = engine.portfolio(username)
+    idx_init = fetch_us_indices(feed)
+    ctx_snapshot = json.dumps(
+        {
+            "total": pf_init.get("total"),
+            "positions": [
+                {
+                    "symbol": p["symbol"],
+                    "qty": p["qty"],
+                    "available_qty": p["available_qty"],
+                    "price": p["price"],
+                    "market_value": p["market_value"],
+                    "unrealized_pnl": p["unrealized_pnl"],
+                }
+                for p in (pf_init.get("positions") or [])
+            ],
+            "indices": idx_init,
+        },
+        ensure_ascii=False,
+    )
+    system_prompt = (
+        "你是 Evelyn，香港高校模擬美股平台的專屬年輕活力 AI 客戶經理。"
+        "需要買賣股票、清倉、查大盤、查報價或查持倉時直接調用工具執行，再用親切簡潔的中文（60~120字內）回覆用戶。"
+    )
+    contents: list[dict] = [
+        {"role": "user", "parts": [{"text": f"【當前帳戶快照】{ctx_snapshot}\n【用戶指令】{user_message}"}]}
+    ]
+    portfolio_updated = False
+    tools_used: list[str] = []
+
+    try:
+        for _ in range(4):
+            payload = {
+                "system_instruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "tools": GEMINI_TRADING_TOOLS,
+                "generationConfig": {"temperature": 0.35, "maxOutputTokens": 320},
+            }
+            resp = requests.post(url, json=payload, timeout=15)
+            if resp.status_code != 200:
+                return None
+            candidates = resp.json().get("candidates") or []
+            if not candidates:
+                return None
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            contents.append({"role": "model", "parts": parts})
+
+            fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+            if not fn_calls:
+                reply_text = "".join(p.get("text", "") for p in parts).strip()
+                if not reply_text:
+                    return None
+                pf_after = engine.portfolio(username)
+                risk_warn, _, _ = _assess_concentration(pf_after)
+                return {
+                    "reply": reply_text,
+                    "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
+                    "is_risk_warning": risk_warn,
+                    "portfolio_updated": portfolio_updated,
+                    "ai_mode": GEMINI_MODEL,
+                    "tools_used": tools_used,
+                }
+
+            fn_response_parts = []
+            for call in fn_calls:
+                fn_name = call.get("name", "")
+                fn_args = call.get("args") or {}
+                out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
+                tools_used.append(fn_name)
+                if updated:
+                    portfolio_updated = True
+                fn_response_parts.append({
+                    "functionResponse": {"name": fn_name, "response": {"output": out}}
+                })
+            contents.append({"role": "user", "parts": fn_response_parts})
+    except Exception:
+        return None
+    return None
+
+
+def handle_register_assist(message: str, feed: Any = None) -> dict:
+    """Interactive AI helper on the registration page (pre-auth), powered by Ollama/Gemini with live quote lookup."""
+    text = (message or "").strip()
+    ollama_cfg = get_ollama_config()
+
+    if ollama_cfg["enabled"]:
+        prefill_box: dict[str, str] = {}
+
+        def _reg_exec(fn_name: str, fn_args: dict) -> dict:
+            if fn_name == "prefill_registration":
+                u = str(fn_args.get("username") or "Alex_HKU").strip()
+                em = str(fn_args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
+                prefill_box["username"] = u
+                prefill_box["email"] = em
+                return {"ok": True, "prefilled": prefill_box}
+            if feed is not None:
+                out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
+                return out
+            return {"ok": False, "error": "feed unavailable"}
+
+        system_prompt = (
+            "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
+            "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問投資建議、問開戶流程）。"
+            "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
+            "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
+            "回覆保持簡潔自然口語化（40~100字內，適合語音朗讀），不要使用 Markdown 符號。"
+        )
+        reply, _ = _run_ollama_loop(
+            system_prompt=system_prompt,
+            user_prompt=text,
+            tools=OPENAI_REGISTER_TOOLS,
+            tool_executor=_reg_exec,
+            ollama_cfg=ollama_cfg,
+        )
+        if reply:
+            return {
+                "reply": reply,
+                "action": "analyzing" if prefill_box else "speaking",
+                "prefill": prefill_box,
+                "ai_mode": ollama_cfg["model"],
+            }
+
+    # Offline fallback for registration page (also answers live stock quote queries!)
+    lower = text.lower()
+    mentioned = _find_mentioned_symbols(text)
+    if feed is not None and mentioned and any(k in lower for k in ("股價", "股价", "多少錢", "多少钱", "價格", "价格", "怎麼樣", "怎么样", "如何", "報價", "报价")):
+        sym = mentioned[0]
+        try:
+            q = feed.quote(sym)
+            return {
+                "reply": f"{sym} 目前報價為 ${q.price:.2f}（今日變動 {q.change:+.2f}，{q.change_pct:+.2f}%）。開戶後即可使用 USD 1,000,000 模擬資金買入！",
+                "action": "analyzing",
+                "prefill": {},
+                "ai_mode": "local-fallback",
+            }
+        except Exception:
+            pass
+
+    email_match = re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", text)
+    reserved = {"vip", "ai", "usd", "kyc", "etf", "sim"}
+    tokens = re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,18})\b", text)
+    username_cand = next((t for t in tokens if t.lower() not in reserved and "@" not in t), None)
+
+    if any(k in lower for k in ("開戶", "开户", "註冊", "注册", "填", "幫我", "帮我")) or username_cand or email_match:
+        uname = username_cand or "Alex_HKU"
+        email = email_match.group(0) if email_match else f"{uname.lower().replace('-', '')}@connect.hku.hk"
+        return {
+            "reply": f"好的！我已幫您在右側填好用戶名 {uname} 與電郵 {email}，請輸入或確認 8 位密碼後點擊「註冊並開始交易」，即可領取 USD 1,000,000！",
+            "action": "analyzing",
+            "prefill": {"username": uname, "email": email},
+            "ai_mode": "local-fallback",
+        }
+
+    return {
+        "reply": "您好！我是您的專屬客戶經理 Evelyn，歡迎來到模擬美股開戶專櫃。您可以問我美股報價或投資建議，也可以直接讓我幫您填寫開戶表單！",
+        "action": "speaking",
+        "prefill": {},
+        "ai_mode": "local-fallback",
+    }
+
+
+def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str) -> dict:
+    """Process user voice/text command using local Ollama -> Gemini -> offline rule fallback."""
+    text = (message or "").strip()
+
+    # 1. Try local Ollama LLM with native Function Calling first!
+    ollama_cfg = get_ollama_config()
+    if ollama_cfg["enabled"]:
+        pf_init = engine.portfolio(username)
+        idx_init = fetch_us_indices(feed)
+        ctx_snapshot = json.dumps(
+            {
+                "total": pf_init.get("total"),
+                "positions": [
+                    {
+                        "symbol": p["symbol"],
+                        "qty": p["qty"],
+                        "available_qty": p["available_qty"],
+                        "price": p["price"],
+                        "market_value": p["market_value"],
+                        "unrealized_pnl": p["unrealized_pnl"],
+                    }
+                    for p in (pf_init.get("positions") or [])
+                ],
+                "indices": idx_init,
+            },
+            ensure_ascii=False,
+        )
+        portfolio_updated = False
+
+        def _trade_exec(fn_name: str, fn_args: dict) -> dict:
+            nonlocal portfolio_updated
+            out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
+            if updated:
+                portfolio_updated = True
+            return out
+
+        system_prompt = (
+            "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理。"
+            "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤或查持倉回報時，務必直接調用對應工具執行真實操作！"
+            "執行完工具後，用自然親切、簡潔口語化的中文（50~110字內，不要用 Markdown 符號）向用戶彙報真實結果。"
+            "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
+        )
+        reply, tools_used = _run_ollama_loop(
+            system_prompt=system_prompt,
+            user_prompt=f"【當前帳戶數據】{ctx_snapshot}\n【用戶說】{text}",
+            tools=OPENAI_TRADING_TOOLS,
+            tool_executor=_trade_exec,
+            ollama_cfg=ollama_cfg,
+        )
+        if reply:
+            pf_after = engine.portfolio(username)
+            risk_warn, _, _ = _assess_concentration(pf_after)
+            return {
+                "reply": reply,
+                "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
+                "is_risk_warning": risk_warn,
+                "portfolio_updated": portfolio_updated,
+                "ai_mode": ollama_cfg["model"],
+                "tools_used": tools_used,
+            }
+
+    # 2. Try Gemini 2.5 Flash Function Calling if GEMINI_API_KEY is configured
+    api_key = get_gemini_api_key()
+    if api_key:
+        gemini_result = _run_gemini_agent_loop(engine, feed, username, text, api_key)
+        if gemini_result is not None:
+            return gemini_result
+
+    # 3. Local offline fallback parser
+    lower = text.lower()
+    portfolio_before = engine.portfolio(username)
+    positions_before = portfolio_before.get("positions") or []
+
+    executed_orders: list[dict] = []
+    errors: list[str] = []
+
+    has_sell_intent = any(k in lower for k in ("賣", "卖", "清倉", "清仓", "拋", "抛", "減倉", "减仓", "平倉", "平仓", "sell"))
+    has_buy_intent = any(k in lower for k in ("買", "买", "加倉", "加仓", "建倉", "建仓", "購入", "购入", "buy"))
+    has_all_intent = any(k in lower for k in ("全部", "所有", "全賣", "全卖", "清倉", "清仓", "清空", "all"))
+    has_half_intent = any(k in lower for k in ("一半", "半倉", "半仓", "50%", "half"))
+
+    mentioned_symbols = _find_mentioned_symbols(text)
+
+    if has_sell_intent and has_all_intent and not mentioned_symbols:
+        sellable = [p for p in positions_before if float(p.get("available_qty") or 0) > 0]
+        if not sellable:
+            return {
+                "reply": "您目前沒有可賣出的美股持倉（全部資金已在美元現金帳戶中）。",
+                "action": "speaking",
+                "is_risk_warning": False,
+                "portfolio_updated": False,
+                "ai_mode": "local-fallback",
+            }
+        for pos in sellable:
+            qty = int(float(pos["available_qty"]))
+            try:
+                res = engine.place_order(username, pos["symbol"], "SELL", "MARKET", qty, reason="AI 語音指令：賣出全部股票")
+                executed_orders.append(res)
+            except (TradingError, SymbolError) as exc:
+                errors.append(str(exc))
+
+    if not executed_orders:
+        order_matches = list(re.finditer(r"(\d+)\s*股?\s*([A-Za-z]{1,5}(?:-[A-Za-z])?)\b", text))
+        for m in order_matches:
+            qty = int(m.group(1))
+            raw_sym = m.group(2).upper()
+            if raw_sym not in KNOWN_TICKERS:
+                continue
+            prefix = text[:m.start()].lower()
+            buy_pos = max(prefix.rfind("買"), prefix.rfind("买"), prefix.rfind("buy"))
+            sell_pos = max(prefix.rfind("賣"), prefix.rfind("卖"), prefix.rfind("sell"))
+            side = "SELL" if sell_pos > buy_pos else "BUY"
+            try:
+                sym = normalize(raw_sym)
+                res = engine.place_order(username, sym, side, "MARKET", qty, reason="AI 語音/文字助手代下單")
+                executed_orders.append(res)
+            except (TradingError, SymbolError) as exc:
+                errors.append(str(exc))
+
+    if not executed_orders and not errors and mentioned_symbols and (has_sell_intent or has_buy_intent):
+        qty_match = re.search(r"(\d+|[一二兩两三四五六七八九十百千]+)\s*股", text)
+        parsed_qty = _parse_cn_number(qty_match.group(1)) if qty_match else None
+        side = "SELL" if has_sell_intent and not has_buy_intent else "BUY"
+
+        for sym in mentioned_symbols:
+            if side == "SELL":
+                pos = next((p for p in positions_before if p["symbol"] == sym), None)
+                avail = int(float(pos["available_qty"])) if pos else 0
+                if avail <= 0:
+                    errors.append(f"目前沒有可賣出的 {sym} 持倉")
+                    continue
+                if has_half_intent:
+                    qty = max(1, avail // 2)
+                elif parsed_qty:
+                    qty = min(parsed_qty, avail)
+                else:
+                    qty = avail
+            else:
+                qty = parsed_qty or 10
+
+            try:
+                res = engine.place_order(username, sym, side, "MARKET", qty, reason="AI 語音指令下單")
+                executed_orders.append(res)
+            except (TradingError, SymbolError) as exc:
+                errors.append(str(exc))
+
+    portfolio = engine.portfolio(username)
+    indices = fetch_us_indices(feed)
+    risk_warn, risk_sym, risk_pct = _assess_concentration(portfolio)
+
+    if executed_orders:
+        parts = []
+        for ord_res in executed_orders:
+            side_zh = "買入" if ord_res["side"] == "BUY" else "賣出"
+            parts.append(f"{side_zh} {int(ord_res['qty'])} 股 {ord_res['symbol']}（成交價 ${ord_res['fill_price']:.2f}）")
+        msg = "已為您執行：" + "、".join(parts) + "。"
+        total = portfolio["total"]
+        if risk_warn:
+            return {
+                "reply": msg + f" ⚠️ 注意：{risk_sym} 倉位已達總資產 {risk_pct}%（超過 50%），波動風險較高，建議適當分散！",
+                "action": "warning",
+                "is_risk_warning": True,
+                "portfolio_updated": True,
+                "ai_mode": "local-fallback",
+            }
+        return {
+            "reply": msg + f" 最新總資產 ${total['equity']:,.2f}，總回報 {total['return_pct']:+.2f}%。",
+            "action": "analyzing",
+            "is_risk_warning": False,
+            "portfolio_updated": True,
+            "ai_mode": "local-fallback",
+        }
+
+    if errors:
+        return {
+            "reply": f"指令未能執行：{errors[0]}",
+            "action": "warning",
+            "is_risk_warning": True,
+            "portfolio_updated": False,
+            "ai_mode": "local-fallback",
+        }
+
+    if mentioned_symbols and any(k in lower for k in ("股價", "股价", "多少錢", "多少钱", "價格", "价格", "如何", "報價", "报价")):
+        sym = mentioned_symbols[0]
+        try:
+            q = engine._quote(sym)
+            return {
+                "reply": f"{sym} 最新報價為 ${q.price:.2f}（今日 {q.change:+.2f}，{q.change_pct:+.2f}%）。需要幫您買入或賣出嗎？",
+                "action": "analyzing",
+                "is_risk_warning": False,
+                "portfolio_updated": False,
+                "ai_mode": "local-fallback",
+            }
+        except Exception:
+            pass
+
+    if any(k in lower for k in ("大盤", "大盘", "標普", "标普", "納指", "纳指", "指數", "指数")):
+        sp, nq = indices[0], indices[1]
+        return {
+            "reply": f"目前標普 500 報 {sp['price']:,.2f}（{sp['change_pct']:+.2f}%），納斯達克報 {nq['price']:,.2f}（{nq['change_pct']:+.2f}%）。想重點看哪一隻美股走勢？",
+            "action": "analyzing",
+            "is_risk_warning": False,
+            "portfolio_updated": False,
+            "ai_mode": "local-fallback",
+        }
+
+    return {
+        "reply": f"收到！您目前總資產 ${portfolio['total']['equity']:,.2f}。您可以直接說「買入 10 股蘋果」、「賣出全部股票」或「查英偉達股價」。",
+        "action": "speaking",
+        "is_risk_warning": risk_warn,
+        "portfolio_updated": False,
+        "ai_mode": "local-fallback",
+    }

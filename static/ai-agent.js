@@ -1,0 +1,414 @@
+"use strict";
+/**
+ * Shared AI Advisor Controller for sim-trading
+ * - Static young HK relationship manager portrait when idle; ONLY mouth animates while speaking
+ * - Voice input captures to a confirmation bar FIRST (never auto-sends without user confirmation)
+ * - Supports full-screen immersive game-like mode (hotkey F / Esc to exit, zero keyboard required)
+ */
+(function (global) {
+  const LABELS = {
+    welcome: "歡迎光臨 · 靜態待命",
+    idle: "在線待命",
+    listening: "🎙️ 正在聆聽語音…",
+    analyzing: "正在為您處理投資指令…",
+    speaking: "正在語音回覆中",
+    warning: "⚠️ 風控警示提醒",
+  };
+
+  const LIP_SEQUENCE = ["talk1", "talk2", "talk1", "idle", "talk2", "talk1"];
+
+  function mountAvatarFrames(stageEl) {
+    if (!stageEl) return null;
+    stageEl.innerHTML =
+      `<img class="avatar-frame active" data-frame="idle" src="/static/images/advisor/idle.jpg" alt="AI 客戶經理">` +
+      `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
+      `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">`;
+    return {
+      idle: stageEl.querySelector('[data-frame="idle"]'),
+      talk1: stageEl.querySelector('[data-frame="talk1"]'),
+      talk2: stageEl.querySelector('[data-frame="talk2"]'),
+    };
+  }
+
+  function createAiAdvisorController(opts) {
+    const stages = (opts.stageEls || []).map(mountAvatarFrames).filter(Boolean);
+    const badgeEls = (opts.badgeEls || []).filter(Boolean);
+    const chatEl = opts.chatEl;
+    const subtitleEl = opts.subtitleEl;
+    const formEl = opts.formEl;
+    const inputEl = opts.inputEl;
+    const micBtnEls = (opts.micBtnEls || []).filter(Boolean);
+    const muteBtnEls = (opts.muteBtnEls || []).filter(Boolean);
+    const confirmWrapEls = (opts.confirmWrapEls || []).filter(Boolean);
+    const confirmTextEls = (opts.confirmTextEls || []).filter(Boolean);
+    const confirmSendEls = (opts.confirmSendEls || []).filter(Boolean);
+    const confirmRetryEls = (opts.confirmRetryEls || []).filter(Boolean);
+    const confirmCancelEls = (opts.confirmCancelEls || []).filter(Boolean);
+    const onSend = opts.onSend;
+
+    let currentAction = "idle";
+    let muted = !!opts.defaultMuted;
+    let listening = false;
+    let recognition = null;
+    let lipTimer = null;
+    let fallbackSpeakTimer = null;
+    let lipStep = 0;
+    let pendingVoiceDraft = "";
+    let activeAudio = null;
+    let activeAudioUrl = null;
+    let ttsAbort = null;
+    let mossAvailable = null; // null = check once on first speak or via /api/ai/status
+
+    function showFrame(frameName) {
+      stages.forEach((s) => {
+        if (!s) return;
+        s.idle.classList.toggle("active", frameName === "idle");
+        s.talk1.classList.toggle("active", frameName === "talk1");
+        s.talk2.classList.toggle("active", frameName === "talk2");
+      });
+    }
+
+    function startLipSync() {
+      stopLipSync();
+      lipStep = 0;
+      lipTimer = setInterval(() => {
+        const frame = LIP_SEQUENCE[lipStep % LIP_SEQUENCE.length];
+        lipStep += 1;
+        showFrame(frame);
+      }, 115);
+    }
+
+    function stopLipSync() {
+      if (lipTimer) {
+        clearInterval(lipTimer);
+        lipTimer = null;
+      }
+      if (fallbackSpeakTimer) {
+        clearTimeout(fallbackSpeakTimer);
+        fallbackSpeakTimer = null;
+      }
+      showFrame("idle");
+    }
+
+    function setAction(action) {
+      currentAction = LABELS[action] ? action : "idle";
+      badgeEls.forEach((el) => {
+        el.textContent = LABELS[currentAction];
+        el.className = "ai-action-badge " + currentAction;
+      });
+      if (currentAction !== "speaking" && currentAction !== "warning") {
+        stopLipSync();
+      }
+    }
+
+    function setPendingDraft(text) {
+      pendingVoiceDraft = (text || "").trim();
+      confirmTextEls.forEach((el) => {
+        el.textContent = pendingVoiceDraft;
+      });
+      confirmWrapEls.forEach((el) => {
+        el.classList.toggle("hidden", !pendingVoiceDraft);
+      });
+      if (inputEl && pendingVoiceDraft) {
+        inputEl.value = pendingVoiceDraft;
+      }
+    }
+
+    function clearPendingDraft() {
+      pendingVoiceDraft = "";
+      confirmTextEls.forEach((el) => { el.textContent = ""; });
+      confirmWrapEls.forEach((el) => { el.classList.add("hidden"); });
+      if (inputEl) inputEl.value = "";
+    }
+
+    function appendMessage(role, text, isWarning) {
+      if (chatEl) {
+        const div = document.createElement("div");
+        div.className = "ai-msg " + role + (isWarning ? " warn" : "");
+        div.textContent = text;
+        chatEl.appendChild(div);
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+      if (role === "assistant" && subtitleEl) {
+        subtitleEl.textContent = text;
+        subtitleEl.classList.toggle("warn", !!isWarning);
+      }
+    }
+
+    function stopSpeak() {
+      stopLipSync();
+      if (ttsAbort) {
+        try { ttsAbort.abort(); } catch {}
+        ttsAbort = null;
+      }
+      if (activeAudio) {
+        try { activeAudio.pause(); activeAudio.src = ""; } catch {}
+        activeAudio = null;
+      }
+      if (activeAudioUrl) {
+        try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+        activeAudioUrl = null;
+      }
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
+      if (!listening) setAction("idle");
+    }
+
+    function speakWebSpeechFallback(clean, speakAction, estDurationMs) {
+      if (!("speechSynthesis" in window)) {
+        setAction(speakAction);
+        startLipSync();
+        fallbackSpeakTimer = setTimeout(() => {
+          stopLipSync();
+          if (!listening) setAction("idle");
+        }, Math.min(estDurationMs, 2600));
+        return;
+      }
+      try {
+        const utt = new SpeechSynthesisUtterance(clean);
+        const voices = window.speechSynthesis.getVoices();
+        const zh = voices.find((v) => v.lang.toLowerCase().includes("zh-hk")) ||
+          voices.find((v) => v.lang.toLowerCase().includes("zh-tw")) ||
+          voices.find((v) => v.lang.toLowerCase().includes("zh"));
+        if (zh) utt.voice = zh;
+        utt.lang = (zh && zh.lang) || "zh-CN";
+        utt.rate = 1.06;
+        utt.pitch = 1.06;
+
+        let started = false;
+        utt.onstart = () => {
+          started = true;
+          setAction(speakAction);
+          startLipSync();
+        };
+        utt.onend = () => {
+          stopLipSync();
+          if (!listening) setAction("idle");
+        };
+        utt.onerror = () => {
+          stopLipSync();
+          if (!listening) setAction("idle");
+        };
+
+        window.speechSynthesis.speak(utt);
+
+        fallbackSpeakTimer = setTimeout(() => {
+          if (!started) {
+            setAction(speakAction);
+            startLipSync();
+            fallbackSpeakTimer = setTimeout(() => {
+              stopLipSync();
+              if (!listening) setAction("idle");
+            }, Math.min(estDurationMs, 2600));
+          }
+        }, 350);
+      } catch {
+        stopLipSync();
+        if (!listening) setAction("idle");
+      }
+    }
+
+    function speak(text, actionOverride) {
+      if (!text) return;
+      stopSpeak();
+      const clean = String(text).replace(/[*_`#⚠️❌✅]/g, " ").trim().slice(0, 260);
+      if (!clean) return;
+
+      const speakAction = actionOverride || "speaking";
+      const estDurationMs = Math.max(1200, Math.min(7000, clean.length * 145));
+
+      if (muted) {
+        setAction(speakAction);
+        startLipSync();
+        fallbackSpeakTimer = setTimeout(() => {
+          stopLipSync();
+          if (!listening) setAction("idle");
+        }, Math.min(estDurationMs, 2600));
+        return;
+      }
+
+      if (mossAvailable === false) {
+        speakWebSpeechFallback(clean, speakAction, estDurationMs);
+        return;
+      }
+
+      // Try OpenMOSS moss-tts-nano via backend /api/ai/tts first
+      ttsAbort = new AbortController();
+      fetch("/api/ai/tts", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({text: clean}),
+        signal: ttsAbort.signal,
+      })
+        .then((res) => {
+          if (!res.ok) {
+            if (res.status === 503) mossAvailable = false;
+            throw new Error("MOSS unavailable");
+          }
+          mossAvailable = true;
+          return res.blob();
+        })
+        .then((blob) => {
+          activeAudioUrl = URL.createObjectURL(blob);
+          const audio = new Audio(activeAudioUrl);
+          activeAudio = audio;
+          audio.onplay = () => {
+            setAction(speakAction);
+            startLipSync();
+          };
+          audio.onended = () => {
+            stopLipSync();
+            if (!listening) setAction("idle");
+          };
+          audio.onerror = () => {
+            speakWebSpeechFallback(clean, speakAction, estDurationMs);
+          };
+          audio.play().catch(() => speakWebSpeechFallback(clean, speakAction, estDurationMs));
+        })
+        .catch((err) => {
+          if (err && err.name === "AbortError") return;
+          speakWebSpeechFallback(clean, speakAction, estDurationMs);
+        });
+    }
+
+    function updateMuteUi() {
+      muteBtnEls.forEach((el) => {
+        el.textContent = muted ? "🔇 靜音" : "🔊 語音開";
+      });
+    }
+
+    muteBtnEls.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        muted = !muted;
+        if (muted) stopSpeak();
+        updateMuteUi();
+      });
+    });
+    updateMuteUi();
+
+    function setMicUi(active) {
+      micBtnEls.forEach((btn) => {
+        btn.classList.toggle("listening", active);
+        if (btn.dataset.fullLabel) {
+          btn.textContent = active ? "⏹️ 停止錄音（錄完後待您確認）" : btn.dataset.fullLabel;
+        }
+      });
+    }
+
+    function startListening() {
+      const Ctor = global.SpeechRecognition || global.webkitSpeechRecognition;
+      if (!Ctor) {
+        appendMessage("assistant", "當前瀏覽器不支援麥克風識別，請使用 Chrome / Edge，或點擊下方免鍵盤快捷指令。", true);
+        return;
+      }
+      if (listening && recognition) {
+        try { recognition.stop(); } catch {}
+        return;
+      }
+
+      stopSpeak();
+      recognition = new Ctor();
+      recognition.lang = "zh-CN";
+      recognition.continuous = false;
+      recognition.interimResults = true;
+
+      let captured = "";
+      listening = true;
+      setAction("listening");
+      setMicUi(true);
+
+      recognition.onresult = (ev) => {
+        let interim = "";
+        let finalTxt = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          if (r.isFinal) finalTxt += r[0].transcript;
+          else interim += r[0].transcript;
+        }
+        const combined = (finalTxt || interim).trim();
+        if (combined) {
+          captured = combined;
+          // Show in confirmation bar WITHOUT auto-sending
+          setPendingDraft(combined);
+        }
+      };
+
+      recognition.onerror = (ev) => {
+        const msg = ev.error === "not-allowed"
+          ? "未獲得麥克風權限，請允許瀏覽器權限，或點擊下方免鍵盤快捷指令。"
+          : "未識別到語音，請再按一次麥克風重試。";
+        appendMessage("assistant", msg, true);
+      };
+
+      recognition.onend = () => {
+        listening = false;
+        setMicUi(false);
+        setAction("idle");
+        if (captured) {
+          setPendingDraft(captured);
+        }
+      };
+
+      try {
+        recognition.start();
+      } catch {
+        listening = false;
+        setMicUi(false);
+        setAction("idle");
+      }
+    }
+
+    micBtnEls.forEach((btn) => btn.addEventListener("click", startListening));
+
+    // Confirmation bar handlers (Confirm Send / Re-record / Cancel)
+    confirmSendEls.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const txt = (pendingVoiceDraft || (inputEl && inputEl.value) || "").trim();
+        if (!txt) return;
+        clearPendingDraft();
+        onSend && onSend(txt);
+      });
+    });
+
+    confirmRetryEls.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        clearPendingDraft();
+        startListening();
+      });
+    });
+
+    confirmCancelEls.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        clearPendingDraft();
+        setAction("idle");
+      });
+    });
+
+    if (formEl && inputEl) {
+      formEl.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const txt = (inputEl.value || "").trim();
+        if (!txt) return;
+        clearPendingDraft();
+        onSend && onSend(txt);
+      });
+    }
+
+    // Ensure initial static frame
+    setAction("idle");
+    showFrame("idle");
+
+    return {
+      setAction,
+      appendMessage,
+      speak,
+      stopSpeak,
+      setPendingDraft,
+      clearPendingDraft,
+      startListening,
+    };
+  }
+
+  global.createAiAdvisorController = createAiAdvisorController;
+})(window);

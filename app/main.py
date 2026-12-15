@@ -20,6 +20,7 @@ from .market_session import market_session_info
 from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
+from .ai_agent import fetch_us_indices, get_ai_status, handle_advisor_chat, handle_register_assist, synthesize_moss_tts
 from .fighter import ai_stats, compute_fighter_stats
 from .rooms import STATUS_FIGHTING, RoomStore, public_fighter
 from .curriculum import (
@@ -62,6 +63,11 @@ def _smtp_from_env():
 
 def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=None,
                google=None, dev_show_reset=None, smtp=None, base_url=None, reset_log=None):
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+    except Exception:
+        pass
     dd = data_dir()
     db_path = db_path or os.environ.get("SIM_DB", str(dd / "sim_trading.db"))
     if db_path != ":memory:":
@@ -142,12 +148,13 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
                 return JSONResponse({"detail": "跨站請求被拒絕"}, status_code=403)
         return await call_next(request)
 
-    # Conservative CSP: self + inline scripts (login/forgot/reset pages), WS, Google OAuth redirect.
+    # Conservative CSP: self + inline scripts (login/forgot/reset pages), media video/audio, WS, Google OAuth redirect.
     _CSP = (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
         "font-src 'self' data:; "
         "connect-src 'self' ws: wss:; "
         "frame-ancestors 'none'; "
@@ -161,7 +168,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(self), camera=()")
         response.headers.setdefault("Content-Security-Policy", _CSP)
         return response
 
@@ -428,6 +435,41 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         """US equity session clock (America/New_York): PRE / RTH / AFTER / CLOSED.
         Extended hours (pre+after) supported; overnight/24h not supported."""
         return market_session_info().to_dict()
+
+    @app.get("/api/indices")
+    def us_indices(user=Depends(current_user)):
+        """S&P 500 (^GSPC) and NASDAQ (^IXIC) live/simulated index tickers."""
+        return {"indices": fetch_us_indices(feed)}
+
+    class AiChatIn(BaseModel):
+        message: str
+
+    @app.get("/api/ai/status")
+    def ai_status():
+        """Report LLM + MOSS-TTS-Nano connection status."""
+        return get_ai_status()
+
+    class TtsIn(BaseModel):
+        text: str
+
+    @app.post("/api/ai/tts")
+    def ai_tts(body: TtsIn):
+        """Proxy speech synthesis to OpenMOSS moss-tts-nano when configured; 503 triggers browser WebSpeech fallback."""
+        result = synthesize_moss_tts(body.text)
+        if result is None:
+            raise HTTPException(status_code=503, detail="MOSS-TTS-Nano 未配置或暫時無法連接")
+        audio_bytes, media_type = result
+        return Response(content=audio_bytes, media_type=media_type)
+
+    @app.post("/api/ai/register-assist")
+    def ai_register_assist(body: AiChatIn):
+        """Lightweight AI interactive registration guide (available before login, with live quote lookup)."""
+        return handle_register_assist(body.message, feed=feed)
+
+    @app.post("/api/ai/chat")
+    def ai_advisor_chat(body: AiChatIn, user=Depends(current_user)):
+        """Authenticated AI advisor endpoint for voice/text US stock commands & analysis."""
+        return guard(handle_advisor_chat, engine, feed, user["username"], body.message)
 
     # ------------------------------------------------------------- the logged-in user's account
     @app.get("/api/me/portfolio")
