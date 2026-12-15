@@ -8,6 +8,7 @@ from app.main import create_app
 @pytest.fixture(autouse=True)
 def _isolate_ai_env(monkeypatch):
     """Keep unit tests deterministic without hitting live local Ollama/Gemini."""
+    monkeypatch.setenv("VERTEX_PROJECT", "")
     monkeypatch.setenv("OLLAMA_URL", "")
     monkeypatch.setenv("OLLAMA_MODEL", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")

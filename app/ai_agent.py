@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 
 import requests
@@ -57,6 +58,42 @@ for _row in UNIVERSE:
     if _row.get("name_zh"):
         _NAME_ALIASES.append((_row["name_zh"], _row["symbol"]))
 _NAME_ALIASES.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+
+_VERTEX_TOKEN_CACHE: dict[str, Any] = {"token": "", "expires_at": 0.0}
+
+
+def get_vertex_config() -> dict:
+    project = (os.environ.get("VERTEX_PROJECT") or "").strip()
+    location = (os.environ.get("VERTEX_LOCATION") or "us-central1").strip()
+    model = (os.environ.get("VERTEX_MODEL") or GEMINI_MODEL).strip()
+    return {"enabled": bool(project), "project": project, "location": location, "model": model}
+
+
+def _get_gcp_access_token() -> str:
+    env_tok = (os.environ.get("VERTEX_ACCESS_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    now = time.time()
+    if _VERTEX_TOKEN_CACHE["token"] and now < _VERTEX_TOKEN_CACHE["expires_at"] - 60:
+        return _VERTEX_TOKEN_CACHE["token"]
+    try:
+        r = requests.get(
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+            headers={"Metadata-Flavor": "Google"},
+            timeout=3,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            tok = data.get("access_token") or ""
+            exp = float(data.get("expires_in") or 3000)
+            if tok:
+                _VERTEX_TOKEN_CACHE["token"] = tok
+                _VERTEX_TOKEN_CACHE["expires_at"] = now + exp
+                return tok
+    except Exception:
+        pass
+    return ""
 
 
 def get_gemini_api_key() -> str:
@@ -119,11 +156,16 @@ def synthesize_moss_tts(text: str) -> tuple[bytes, str] | None:
 
 
 def get_ai_status() -> dict:
+    vertex = get_vertex_config()
     ollama = get_ollama_config()
     gemini_key = get_gemini_api_key()
     moss = get_moss_config()
 
-    if ollama["enabled"]:
+    if vertex["enabled"]:
+        connected = True
+        model = vertex["model"]
+        llm_label = f"Vertex AI ({vertex['model']})"
+    elif ollama["enabled"]:
         connected = True
         model = ollama["model"]
         llm_label = f"Ollama ({ollama['model']})"
@@ -338,18 +380,23 @@ OPENAI_REGISTER_TOOLS = [
     },
 ]
 
-GEMINI_TRADING_TOOLS = [
-    {
-        "function_declarations": [
-            {
-                "name": t["function"]["name"],
-                "description": t["function"]["description"],
-                "parameters": t["function"]["parameters"],
-            }
-            for t in OPENAI_TRADING_TOOLS
-        ]
-    }
-]
+def _to_gemini_tools(openai_tools: list[dict]) -> list[dict]:
+    decls = []
+    for t in openai_tools:
+        fn = t["function"]
+        item: dict[str, Any] = {
+            "name": fn["name"],
+            "description": fn["description"],
+        }
+        params = fn.get("parameters") or {}
+        if params.get("properties"):
+            item["parameters"] = params
+        decls.append(item)
+    return [{"functionDeclarations": decls}]
+
+
+GEMINI_TRADING_TOOLS = _to_gemini_tools(OPENAI_TRADING_TOOLS)
+GEMINI_REGISTER_TOOLS = _to_gemini_tools(OPENAI_REGISTER_TOOLS)
 
 
 def _execute_tool(
@@ -481,8 +528,75 @@ def _run_ollama_loop(
 
 
 # ---------------------------------------------------------------------------
-# Gemini 2.5 Flash Native Tool-Calling Loop
+# Vertex AI & Gemini 2.5 Flash Native Tool-Calling Loop
 # ---------------------------------------------------------------------------
+def _run_gemini_http_loop(
+    *,
+    url: str,
+    headers: dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+    tools: list[dict],
+    tool_executor: Any,
+) -> tuple[str | None, list[str]]:
+    contents: list[dict] = [{"role": "user", "parts": [{"text": user_prompt}]}]
+    tools_used: list[str] = []
+    try:
+        for _ in range(4):
+            payload: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "tools": tools,
+                "generationConfig": {
+                    "temperature": 0.4,
+                    "maxOutputTokens": 320,
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }
+            req_kw: dict[str, Any] = {"json": payload, "timeout": 20}
+            if headers:
+                req_kw["headers"] = headers
+            resp = requests.post(url, **req_kw)
+            if resp.status_code != 200:
+                return None, tools_used
+            candidates = resp.json().get("candidates") or []
+            if not candidates:
+                return None, tools_used
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            contents.append({"role": "model", "parts": parts})
+
+            fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+            if not fn_calls:
+                reply_text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                return (reply_text or None), tools_used
+
+            fn_response_parts = []
+            for call in fn_calls:
+                fn_name = call.get("name", "")
+                fn_args = call.get("args") or {}
+                out = tool_executor(fn_name, fn_args)
+                tools_used.append(fn_name)
+                fn_response_parts.append({
+                    "functionResponse": {"name": fn_name, "response": {"output": out}}
+                })
+            contents.append({"role": "user", "parts": fn_response_parts})
+    except Exception:
+        return None, tools_used
+    return None, tools_used
+
+
+def _vertex_endpoint_and_headers(vertex_cfg: dict) -> tuple[str, dict[str, str]] | None:
+    token = _get_gcp_access_token()
+    if not token:
+        return None
+    loc = vertex_cfg["location"]
+    proj = vertex_cfg["project"]
+    model = vertex_cfg["model"]
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    url = f"https://{host}/v1/projects/{proj}/locations/{loc}/publishers/google/models/{model}:generateContent"
+    return url, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
 def _run_gemini_agent_loop(
     engine: Engine,
     feed: Any,
@@ -491,6 +605,27 @@ def _run_gemini_agent_loop(
     api_key: str,
 ) -> dict | None:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    return _run_gemini_trading_with_endpoint(
+        url=url,
+        headers={},
+        model_label=GEMINI_MODEL,
+        engine=engine,
+        feed=feed,
+        username=username,
+        user_message=user_message,
+    )
+
+
+def _run_gemini_trading_with_endpoint(
+    *,
+    url: str,
+    headers: dict[str, str],
+    model_label: str,
+    engine: Engine,
+    feed: Any,
+    username: str,
+    user_message: str,
+) -> dict | None:
     pf_init = engine.portfolio(username)
     idx_init = fetch_us_indices(feed)
     ctx_snapshot = json.dumps(
@@ -512,69 +647,90 @@ def _run_gemini_agent_loop(
         ensure_ascii=False,
     )
     system_prompt = (
-        "你是 Evelyn，香港高校模擬美股平台的專屬年輕活力 AI 客戶經理。"
-        "需要買賣股票、清倉、查大盤、查報價或查持倉時直接調用工具執行，再用親切簡潔的中文（60~120字內）回覆用戶。"
+        "你是 Evelyn，香港私人銀行模擬美股平台的專屬年輕活力 AI 客戶經理。"
+        "你可以自然地和用戶聊天打招呼、討論美股市場與投資理財建議；"
+        "當用戶需要買賣股票、清倉、查大盤、查報價或查持倉時，務必直接調用對應工具執行真實操作，"
+        "再用親切自然口語化的中文（50~120字內，不要使用 Markdown 符號）回覆用戶。"
+        "若單隻高波動美股倉位超過總資產 50%，提醒控制回撤與分散投資。"
     )
-    contents: list[dict] = [
-        {"role": "user", "parts": [{"text": f"【當前帳戶快照】{ctx_snapshot}\n【用戶指令】{user_message}"}]}
-    ]
     portfolio_updated = False
-    tools_used: list[str] = []
 
-    try:
-        for _ in range(4):
-            payload = {
-                "system_instruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "tools": GEMINI_TRADING_TOOLS,
-                "generationConfig": {"temperature": 0.35, "maxOutputTokens": 320},
-            }
-            resp = requests.post(url, json=payload, timeout=15)
-            if resp.status_code != 200:
-                return None
-            candidates = resp.json().get("candidates") or []
-            if not candidates:
-                return None
-            parts = (candidates[0].get("content") or {}).get("parts") or []
-            contents.append({"role": "model", "parts": parts})
+    def _exec(fn_name: str, fn_args: dict) -> dict:
+        nonlocal portfolio_updated
+        out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
+        if updated:
+            portfolio_updated = True
+        return out
 
-            fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
-            if not fn_calls:
-                reply_text = "".join(p.get("text", "") for p in parts).strip()
-                if not reply_text:
-                    return None
-                pf_after = engine.portfolio(username)
-                risk_warn, _, _ = _assess_concentration(pf_after)
-                return {
-                    "reply": reply_text,
-                    "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
-                    "is_risk_warning": risk_warn,
-                    "portfolio_updated": portfolio_updated,
-                    "ai_mode": GEMINI_MODEL,
-                    "tools_used": tools_used,
-                }
-
-            fn_response_parts = []
-            for call in fn_calls:
-                fn_name = call.get("name", "")
-                fn_args = call.get("args") or {}
-                out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
-                tools_used.append(fn_name)
-                if updated:
-                    portfolio_updated = True
-                fn_response_parts.append({
-                    "functionResponse": {"name": fn_name, "response": {"output": out}}
-                })
-            contents.append({"role": "user", "parts": fn_response_parts})
-    except Exception:
+    reply_text, tools_used = _run_gemini_http_loop(
+        url=url,
+        headers=headers,
+        system_prompt=system_prompt,
+        user_prompt=f"【當前帳戶快照】{ctx_snapshot}\n【用戶說】{user_message}",
+        tools=GEMINI_TRADING_TOOLS,
+        tool_executor=_exec,
+    )
+    if not reply_text:
         return None
-    return None
+    pf_after = engine.portfolio(username)
+    risk_warn, _, _ = _assess_concentration(pf_after)
+    return {
+        "reply": reply_text,
+        "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
+        "is_risk_warning": risk_warn,
+        "portfolio_updated": portfolio_updated,
+        "ai_mode": model_label,
+        "tools_used": tools_used,
+    }
 
 
 def handle_register_assist(message: str, feed: Any = None) -> dict:
-    """Interactive AI helper on the registration page (pre-auth), powered by Ollama/Gemini with live quote lookup."""
+    """Interactive AI helper on the registration page (pre-auth), powered by Vertex AI / Ollama / Gemini with live quote lookup."""
     text = (message or "").strip()
+    vertex_cfg = get_vertex_config()
     ollama_cfg = get_ollama_config()
+
+    reg_system_prompt = (
+        "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
+        "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問投資建議、問開戶流程）。"
+        "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
+        "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
+        "回覆保持簡潔自然口語化（40~100字內，適合語音朗讀），不要使用 Markdown 符號。"
+    )
+
+    if vertex_cfg["enabled"]:
+        ep = _vertex_endpoint_and_headers(vertex_cfg)
+        if ep:
+            url, headers = ep
+            prefill_box: dict[str, str] = {}
+
+            def _v_reg_exec(fn_name: str, fn_args: dict) -> dict:
+                if fn_name == "prefill_registration":
+                    u = str(fn_args.get("username") or "Alex_HKU").strip()
+                    em = str(fn_args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
+                    prefill_box["username"] = u
+                    prefill_box["email"] = em
+                    return {"ok": True, "prefilled": prefill_box}
+                if feed is not None:
+                    out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
+                    return out
+                return {"ok": False, "error": "feed unavailable"}
+
+            reply, _ = _run_gemini_http_loop(
+                url=url,
+                headers=headers,
+                system_prompt=reg_system_prompt,
+                user_prompt=text,
+                tools=GEMINI_REGISTER_TOOLS,
+                tool_executor=_v_reg_exec,
+            )
+            if reply:
+                return {
+                    "reply": reply,
+                    "action": "analyzing" if prefill_box else "speaking",
+                    "prefill": prefill_box,
+                    "ai_mode": f"vertex:{vertex_cfg['model']}",
+                }
 
     if ollama_cfg["enabled"]:
         prefill_box: dict[str, str] = {}
@@ -653,8 +809,26 @@ def handle_register_assist(message: str, feed: Any = None) -> dict:
 
 
 def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str) -> dict:
-    """Process user voice/text command using local Ollama -> Gemini -> offline rule fallback."""
+    """Process user voice/text command using Vertex AI -> Ollama -> Gemini API -> offline rule fallback."""
     text = (message or "").strip()
+
+    # 0. Try Google Cloud Vertex AI Gemini 2.5 Flash first (24/7 always-on on Cloud Run)
+    vertex_cfg = get_vertex_config()
+    if vertex_cfg["enabled"]:
+        ep = _vertex_endpoint_and_headers(vertex_cfg)
+        if ep:
+            url, headers = ep
+            vertex_result = _run_gemini_trading_with_endpoint(
+                url=url,
+                headers=headers,
+                model_label=f"vertex:{vertex_cfg['model']}",
+                engine=engine,
+                feed=feed,
+                username=username,
+                user_message=text,
+            )
+            if vertex_result is not None:
+                return vertex_result
 
     # 1. Try local Ollama LLM with native Function Calling first!
     ollama_cfg = get_ollama_config()
