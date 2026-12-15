@@ -94,6 +94,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         status = engine.delete_user_by_credentials(del_user, del_email or None)
         print(f"[admin] DELETE_USER_USERNAME={del_user!r}: {status}", flush=True)
     interval = pending_interval if pending_interval is not None else float(os.environ.get("PENDING_INTERVAL", 10))
+    cookie_name = os.environ.get("SESSION_COOKIE_NAME", "").strip() or COOKIE
     if cookie_secure is None:
         cookie_secure = os.environ.get("COOKIE_SECURE", "0") == "1"
     # Prefer explicit APP_BASE_URL; else Railway/public host; else localhost.
@@ -183,13 +184,13 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             raise HTTPException(status_code=400, detail=str(e))
 
     def current_user(request: Request):
-        user = auth.session_user(request.cookies.get(COOKIE))
+        user = auth.session_user(request.cookies.get(cookie_name))
         if not user:
             raise HTTPException(status_code=401, detail="請先登入")
         return user
 
     def set_session_cookie(resp: Response, token: str):
-        resp.set_cookie(COOKIE, token, max_age=auth.session_ttl, httponly=True, samesite="lax",
+        resp.set_cookie(cookie_name, token, max_age=auth.session_ttl, httponly=True, samesite="lax",
                         secure=cookie_secure, path="/")
 
     def client_ip(request: Request):
@@ -252,7 +253,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/auth/login")
     def login(body: LoginIn, request: Request, response: Response):
         user = guard(auth.authenticate, body.email, body.password, ip=client_ip(request))
-        old = request.cookies.get(COOKIE)
+        old = request.cookies.get(cookie_name)
         if old:
             auth.delete_session(old)  # rotate session on login
         set_session_cookie(response, auth.create_session(user["id"]))
@@ -260,8 +261,8 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response):
-        auth.delete_session(request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_secure)
+        auth.delete_session(request.cookies.get(cookie_name))
+        response.delete_cookie(cookie_name, path="/", httponly=True, samesite="lax", secure=cookie_secure)
         return {"ok": True}
 
     @app.get("/api/auth/providers")
@@ -293,7 +294,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/auth/change-password")
     def change_password(body: ChangePwIn, request: Request, user=Depends(current_user)):
         guard(auth.change_password, user["id"], body.current_password, body.new_password,
-              body.new_password_confirm, keep_token=request.cookies.get(COOKIE))
+              body.new_password_confirm, keep_token=request.cookies.get(cookie_name))
         return {"ok": True}
 
     # ------------------------------------------------------------- market data (auth required)
@@ -612,7 +613,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
         Matches static/fighter.js RoomNet. Session cookie required.
         """
-        user = auth.session_user(websocket.cookies.get(COOKIE))
+        user = auth.session_user(websocket.cookies.get(cookie_name))
         if not user:
             await websocket.close(code=4401)
             return
@@ -814,7 +815,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     # ------------------------------------------------------------- pages
     def logged_in(request):
-        return auth.session_user(request.cookies.get(COOKIE)) is not None
+        return auth.session_user(request.cookies.get(cookie_name)) is not None
 
     @app.get("/")
     @app.get("/leaderboard")

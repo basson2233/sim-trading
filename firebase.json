@@ -1,0 +1,19 @@
+{
+  "hosting": {
+    "public": "firebase_public",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "sim-trading",
+          "region": "asia-east2"
+        }
+      }
+    ]
+  }
+}
