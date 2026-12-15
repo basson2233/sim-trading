@@ -140,13 +140,26 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     app.state.google = google
     app.state.rooms = RoomStore()
 
+    trusted_hosts = set()
+    base_netloc = urlsplit(base_url).netloc
+    if base_netloc and base_netloc not in ("localhost:8000", "127.0.0.1:8000"):
+        trusted_hosts.add(base_netloc)
+        if base_netloc.endswith(".web.app"):
+            trusted_hosts.add(base_netloc[:-8] + ".firebaseapp.com")
+    for extra in os.environ.get("ALLOWED_HOSTS", "").split(","):
+        if extra.strip():
+            trusted_hosts.add(extra.strip())
+
     @app.middleware("http")
     async def same_origin_writes(request: Request, call_next):
         """CSRF defence in depth (on top of SameSite=Lax): reject cross-origin state-changing API calls."""
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
             origin = request.headers.get("origin")
-            if origin and urlsplit(origin).netloc != request.headers.get("host"):
-                return JSONResponse({"detail": "跨站請求被拒絕"}, status_code=403)
+            if origin:
+                origin_host = urlsplit(origin).netloc
+                req_host = request.headers.get("host")
+                if origin_host != req_host and origin_host not in trusted_hosts:
+                    return JSONResponse({"detail": "跨站請求被拒絕"}, status_code=403)
         return await call_next(request)
 
     # Conservative CSP: self + inline scripts (login/forgot/reset pages), media video/audio, WS, Google OAuth redirect.
