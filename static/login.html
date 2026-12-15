@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216b">
+<link rel="stylesheet" href="/static/style.css?v=20261216c">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -37,8 +37,8 @@
         <button type="button" class="chip" data-ai-prompt="我今年25歲，美股新手建議買什麼？">25歲新手投資建議</button>
       </div>
       <div id="authVoiceConfirm" class="ai-voice-confirm hidden">
-        <div class="ai-voice-confirm-label">🎙️ 已識別語音（請確認後發送）：</div>
-        <div id="authVoiceConfirmText" class="ai-voice-confirm-text"></div>
+        <div class="ai-voice-confirm-label">🎙️ 已識別語音（可直接修改文字，確認後發送）：</div>
+        <input type="text" id="authVoiceConfirmText" class="ai-voice-confirm-text" placeholder="可在此修改識別文字再按確認發送…">
         <div class="ai-voice-confirm-actions">
           <button type="button" id="authVoiceSend" class="btn primary">✅ 確認發送</button>
           <button type="button" id="authVoiceRetry" class="btn ghost">🔄 重錄</button>
@@ -86,7 +86,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216b"></script>
+<script src="/static/ai-agent.js?v=20261216c"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);

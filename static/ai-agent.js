@@ -35,8 +35,8 @@
     const badgeEls = (opts.badgeEls || []).filter(Boolean);
     const chatEl = opts.chatEl;
     const subtitleEl = opts.subtitleEl;
-    const formEl = opts.formEl;
-    const inputEl = opts.inputEl;
+    const formEls = (opts.formEls || (opts.formEl ? [opts.formEl] : [])).filter(Boolean);
+    const inputEls = (opts.inputEls || (opts.inputEl ? [opts.inputEl] : [])).filter(Boolean);
     const micBtnEls = (opts.micBtnEls || []).filter(Boolean);
     const muteBtnEls = (opts.muteBtnEls || []).filter(Boolean);
     const confirmWrapEls = (opts.confirmWrapEls || []).filter(Boolean);
@@ -101,24 +101,43 @@
       }
     }
 
-    function setPendingDraft(text) {
+    function setFieldText(el, val) {
+      if (!el) return;
+      if ("value" in el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
+        if (el.value !== val) el.value = val;
+      } else {
+        el.textContent = val;
+      }
+    }
+
+    function getFieldText(el) {
+      if (!el) return "";
+      if ("value" in el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
+        return (el.value || "").trim();
+      }
+      return (el.textContent || "").trim();
+    }
+
+    function setPendingDraft(text, sourceEl) {
       pendingVoiceDraft = (text || "").trim();
       confirmTextEls.forEach((el) => {
-        el.textContent = pendingVoiceDraft;
+        if (el !== sourceEl) setFieldText(el, pendingVoiceDraft);
       });
       confirmWrapEls.forEach((el) => {
         el.classList.toggle("hidden", !pendingVoiceDraft);
       });
-      if (inputEl && pendingVoiceDraft) {
-        inputEl.value = pendingVoiceDraft;
-      }
+      inputEls.forEach((el) => {
+        if (el !== sourceEl && (pendingVoiceDraft || sourceEl)) {
+          setFieldText(el, pendingVoiceDraft);
+        }
+      });
     }
 
     function clearPendingDraft() {
       pendingVoiceDraft = "";
-      confirmTextEls.forEach((el) => { el.textContent = ""; });
+      confirmTextEls.forEach((el) => setFieldText(el, ""));
       confirmWrapEls.forEach((el) => { el.classList.add("hidden"); });
-      if (inputEl) inputEl.value = "";
+      inputEls.forEach((el) => setFieldText(el, ""));
     }
 
     function appendMessage(role, text, isWarning) {
@@ -361,10 +380,42 @@
 
     micBtnEls.forEach((btn) => btn.addEventListener("click", startListening));
 
+    // Editable voice confirmation text fields: keep all boxes in sync & Enter to send
+    confirmTextEls.forEach((el) => {
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+        el.addEventListener("input", () => {
+          pendingVoiceDraft = el.value;
+          confirmTextEls.forEach((other) => { if (other !== el) setFieldText(other, el.value); });
+          inputEls.forEach((inp) => setFieldText(inp, el.value));
+        });
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const txt = getFieldText(el);
+            if (!txt) return;
+            clearPendingDraft();
+            onSend && onSend(txt);
+          }
+        });
+      }
+    });
+
+    inputEls.forEach((el) => {
+      el.addEventListener("input", () => {
+        if (pendingVoiceDraft) {
+          pendingVoiceDraft = el.value;
+          confirmTextEls.forEach((c) => setFieldText(c, el.value));
+        }
+        inputEls.forEach((other) => { if (other !== el) setFieldText(other, el.value); });
+      });
+    });
+
     // Confirmation bar handlers (Confirm Send / Re-record / Cancel)
     confirmSendEls.forEach((btn) => {
       btn.addEventListener("click", () => {
-        const txt = (pendingVoiceDraft || (inputEl && inputEl.value) || "").trim();
+        const editedConfirm = confirmTextEls.map(getFieldText).find(Boolean);
+        const editedInput = inputEls.map(getFieldText).find(Boolean);
+        const txt = (editedConfirm || editedInput || pendingVoiceDraft || "").trim();
         if (!txt) return;
         clearPendingDraft();
         onSend && onSend(txt);
@@ -385,15 +436,16 @@
       });
     });
 
-    if (formEl && inputEl) {
-      formEl.addEventListener("submit", (e) => {
+    formEls.forEach((fEl, idx) => {
+      fEl.addEventListener("submit", (e) => {
         e.preventDefault();
-        const txt = (inputEl.value || "").trim();
+        const localInput = fEl.querySelector("input[type='text'], input:not([type])") || inputEls[idx] || inputEls[0];
+        const txt = getFieldText(localInput);
         if (!txt) return;
         clearPendingDraft();
         onSend && onSend(txt);
       });
-    }
+    });
 
     // Ensure initial static frame
     setAction("idle");
