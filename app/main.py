@@ -537,7 +537,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         """Serve cached live-generated comic avatar from same-origin ('self') to keep CSP strict."""
         item = get_cached_avatar(token)
         if not item:
-            return FileResponse(STATIC / "images" / "advisor" / "comic_default.jpg", media_type="image/jpeg")
+            return FileResponse(STATIC / "images" / "advisor" / "shinkai_base.png", media_type="image/png")
         data, ctype = item
         return Response(content=data, media_type=ctype, headers={"Cache-Control": "public, max-age=3600"})
 

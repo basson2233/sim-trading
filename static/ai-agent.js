@@ -17,11 +17,22 @@
 
   const LIP_SEQUENCE = ["talk1", "talk2", "talk1", "idle", "talk2", "talk1"];
 
-  const DEFAULT_COMIC_URL = "/static/images/advisor/comic_default.jpg";
+  const DEFAULT_COMIC_URL = "/static/images/advisor/shinkai_base.png";
+  const REMOVED_AVATARS = new Set([
+    "/static/images/advisor/comic_default.jpg",
+    "/static/images/advisor/comic_hk.jpg",
+    "/static/images/advisor/comic_male.jpg",
+    "/static/images/advisor/idle.jpg",
+  ]);
 
   function getSavedAvatarUrl() {
     try {
-      return localStorage.getItem("simComicAvatarUrl") || DEFAULT_COMIC_URL;
+      const saved = localStorage.getItem("simComicAvatarUrl");
+      if (!saved || REMOVED_AVATARS.has(saved)) {
+        localStorage.removeItem("simComicAvatarUrl");
+        return DEFAULT_COMIC_URL;
+      }
+      return saved;
     } catch {
       return DEFAULT_COMIC_URL;
     }

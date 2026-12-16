@@ -245,8 +245,8 @@ def test_mcp_rpc_and_guest_order_boundary(feed):
     # 5. Real-time comic avatar generation (female-only) & AI swap command
     av = guest.post("/api/ai/avatar/generate", json={"style_prompt": "清新風格"}).json()
     assert av["ok"] is True and av["gender"] == "female"
-    swap = guest.post("/api/ai/register-assist", json={"message": "幫我換一張港漫風格的圖"}).json()
-    assert swap.get("avatar_url") and "comic_hk.jpg" in swap["avatar_url"]
+    swap = guest.post("/api/ai/register-assist", json={"message": "幫我換一張漫畫風格的圖"}).json()
+    assert swap.get("avatar_url") and "shinkai_base.png" in swap["avatar_url"]
 
     # 6. Dynamic scene + 4-panel educational comic strip
     sc = guest.post("/api/ai/scene/generate", json={"scene_prompt": "holding tablet in trading room", "gender": "male"}).json()
