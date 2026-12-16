@@ -34,6 +34,10 @@ input:focus{outline:none;border-color:var(--accent)}
 .btn.danger{background:#7f1d1d}.btn.primary{background:var(--up)}.btn.big{width:100%;padding:12px;font-size:16px;font-weight:600}
 .btn.sellmode{background:var(--down)}.btn:disabled{opacity:.5;cursor:not-allowed}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hot-tabs{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.hot-tab{background:transparent;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer;transition:all .15s}
+.hot-tab:hover{color:var(--text);border-color:rgba(255,255,255,.28)}
+.hot-tab.on{background:rgba(59,130,246,.18);border-color:var(--accent);color:#93c5fd}
 .chip{background:#1e293b;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:3px 10px;cursor:pointer;font-size:12px}
 .chip:hover{border-color:var(--accent)}
 .quote-head{display:flex;align-items:baseline;gap:14px;margin:14px 0 6px;flex-wrap:wrap}

@@ -21,6 +21,7 @@ const state = {
   portfolio: null, chart: null,
   session: null, // PRE | RTH | AFTER | CLOSED
   hotSymbols: null,
+  hotTab: "most_active",
 };
 
 async function api(path, opts = {}) {
@@ -915,34 +916,59 @@ function fmtDollarVol(v) {
   return `$${Math.round(v).toLocaleString()}`;
 }
 
-function renderQuickChips(items) {
+const HOT_HINTS = {
+  most_active: "數據即時讀取自 Yahoo Finance · Most Active（活躍≠推薦）",
+  trending: "數據即時讀取自 Yahoo Finance · Trending Now 熱搜趨勢（活躍≠推薦）",
+  turnover: "按美股即時成交額由大到小排序（活躍≠推薦）",
+};
+
+function renderQuickChips(items, tab) {
   const list = (items && items.length)
     ? items.map((x) => (typeof x === "string" ? {symbol: x, dollarVolume: null} : x))
     : QUICK.map((s) => ({symbol: s, dollarVolume: null}));
+  const showVol = (tab || state.hotTab) === "turnover";
   $("#quickChips").innerHTML = list.map((x) => {
-    const dv = fmtDollarVol(x.dollarVolume);
-    return `<span class="chip" data-sym="${esc(x.symbol)}" title="${dv ? "即時成交額 " + dv : ""}">${esc(x.symbol)}${dv ? ` <small class="muted" style="font-weight:500">${dv}</small>` : ""}</span>`;
+    let meta = "";
+    if (showVol) {
+      const dv = fmtDollarVol(x.dollarVolume);
+      if (dv) meta = ` <small class="muted" style="font-weight:500">${dv}</small>`;
+    } else if (x.changePct != null && isFinite(x.changePct)) {
+      const cls = x.changePct >= 0 ? "up" : "down";
+      meta = ` <small class="${cls}" style="font-weight:600">${x.changePct >= 0 ? "+" : ""}${Number(x.changePct).toFixed(1)}%</small>`;
+    }
+    const tip = x.name ? `${x.name}${x.price ? " $" + x.price : ""}` : x.symbol;
+    return `<span class="chip" data-sym="${esc(x.symbol)}" title="${esc(tip)}">${esc(x.symbol)}${meta}</span>`;
   }).join("");
 }
 
-async function loadHotSymbols() {
+async function loadHotSymbols(tabOverride) {
   if (!state.user) return;
+  const tab = tabOverride || state.hotTab || "most_active";
+  state.hotTab = tab;
+  $$("#hotTabs .hot-tab").forEach((b) => b.classList.toggle("on", b.dataset.hotTab === tab));
+  if ($("#hotHint")) $("#hotHint").textContent = HOT_HINTS[tab] || HOT_HINTS.most_active;
   try {
-    const data = await api("/api/symbols/hot");
+    const data = await api(`/api/symbols/hot?tab=${encodeURIComponent(tab)}`);
     const items = (data.symbols || []).filter((x) => x && x.symbol);
     if (items.length) {
       state.hotSymbols = items;
-      renderQuickChips(items);
+      renderQuickChips(items, tab);
     } else if (!state.hotSymbols) {
-      renderQuickChips(QUICK);
+      renderQuickChips(QUICK, tab);
     }
   } catch {
-    if (!state.hotSymbols) renderQuickChips(QUICK);
+    if (!state.hotSymbols) renderQuickChips(QUICK, tab);
   }
 }
 
 function init() {
   renderQuickChips(QUICK);
+  if ($("#hotTabs")) {
+    $("#hotTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-hot-tab]");
+      if (btn) loadHotSymbols(btn.dataset.hotTab);
+    });
+  }
   $("#ranges").innerHTML = RANGES.map(([k, l]) => `<button data-r="${k}" class="${k === state.range ? "on" : ""}">${l}</button>`).join("");
   $("#ranges").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return;
     state.range = b.dataset.r; $$("#ranges button").forEach((x) => x.classList.toggle("on", x === b)); loadChart(); });

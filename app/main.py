@@ -3,10 +3,13 @@ import asyncio
 import hmac
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
+
+import requests
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -404,14 +407,94 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         """Autocomplete: match built-in US symbols by code prefix or name."""
         return {"query": q, "results": suggest_symbols(q, limit)}
 
+    _yahoo_list_cache: dict[str, tuple[float, list[dict]]] = {}
+
+    def _fetch_yahoo_list(tab_name: str, count: int = 12) -> list[dict]:
+        """Fetch live Most Active or Trending Now US tickers from Yahoo Finance (60s TTL cache)."""
+        now = time.time()
+        cached = _yahoo_list_cache.get(tab_name)
+        if cached and now - cached[0] < 60:
+            return cached[1]
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        out: list[dict] = []
+        try:
+            if tab_name == "most_active":
+                r = requests.get(
+                    "https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved"
+                    f"?formatted=false&lang=en-US&region=US&scrIds=most_actives&count={count}",
+                    headers=headers,
+                    timeout=6,
+                )
+                if r.status_code == 200:
+                    quotes = ((r.json().get("finance", {}).get("result") or [{}])[0].get("quotes") or [])
+                    for q in quotes:
+                        raw_sym = (q.get("symbol") or "").strip()
+                        if not raw_sym or "." in raw_sym or "^" in raw_sym or "=" in raw_sym:
+                            continue
+                        try:
+                            sym = normalize(raw_sym)
+                        except SymbolError:
+                            continue
+                        price = q.get("regularMarketPrice")
+                        vol = q.get("regularMarketVolume")
+                        chg_pct = q.get("regularMarketChangePercent")
+                        dv = round(float(price) * float(vol), 2) if (price is not None and vol is not None) else None
+                        out.append({
+                            "symbol": sym,
+                            "name": q.get("shortName") or q.get("longName") or sym,
+                            "price": round(float(price), 2) if price is not None else None,
+                            "changePct": round(float(chg_pct), 2) if chg_pct is not None else None,
+                            "volume": vol,
+                            "dollarVolume": dv,
+                            "price_source": "yahoo",
+                        })
+                        if len(out) >= 10:
+                            break
+            elif tab_name == "trending":
+                r = requests.get(
+                    f"https://query1.finance.yahoo.com/v1/finance/trending/US?count={count}",
+                    headers=headers,
+                    timeout=6,
+                )
+                if r.status_code == 200:
+                    quotes = ((r.json().get("finance", {}).get("result") or [{}])[0].get("quotes") or [])
+                    for q in quotes:
+                        raw_sym = (q.get("symbol") or "").strip()
+                        if not raw_sym or "." in raw_sym or "^" in raw_sym or "=" in raw_sym or "-" in raw_sym:
+                            continue
+                        try:
+                            sym = normalize(raw_sym)
+                        except SymbolError:
+                            continue
+                        item = {"symbol": sym, "price_source": "yahoo"}
+                        try:
+                            lq = engine._quote(sym)
+                            item["price"] = round(float(lq.price), 2)
+                            item["changePct"] = round(float(lq.change_pct), 2)
+                            item["volume"] = lq.volume
+                            item["dollarVolume"] = round(lq.dollar_volume, 2) if lq.dollar_volume is not None else None
+                        except Exception:
+                            pass
+                        out.append(item)
+                        if len(out) >= 10:
+                            break
+        except Exception as exc:
+            log.warning("Yahoo %s fetch failed: %s", tab_name, exc)
+        if out:
+            _yahoo_list_cache[tab_name] = (now, out)
+        return out
+
     @app.get("/api/symbols/hot")
     def symbols_hot(symbols: Optional[str] = Query(None, max_length=256),
+                    tab: str = Query("turnover", max_length=32),
                     user=Depends(current_user)):
-        """Quick-pick symbols ranked by dollar volume (price × regularMarketVolume).
+        """Hot US symbols: supports Yahoo Finance `most_active` & `trending`, plus `turnover` (dollar volume)."""
+        tab_key = (tab or "turnover").strip().lower()
+        if symbols is None and tab_key in ("most_active", "trending"):
+            yahoo_items = _fetch_yahoo_list(tab_key)
+            if yahoo_items:
+                return {"tab": tab_key, "source": "yahoo", "symbols": yahoo_items}
 
-        Optional `symbols` = comma list; default = QUICK chips in static/app.js.
-        Symbols with missing volume are appended last (unsorted among themselves).
-        """
         raw = symbols if symbols is not None else ",".join(DEFAULT_HOT_SYMBOLS)
         ordered = []
         seen = set()
@@ -452,7 +535,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         out = ranked + missing
         if symbols is None:
             out = out[:10]
-        return {"symbols": out}
+        return {"tab": tab_key, "source": "feed", "symbols": out}
 
     @app.get("/api/quote")
     def quote(symbol: str, user=Depends(current_user)):

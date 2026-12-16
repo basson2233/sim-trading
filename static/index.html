@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216m">
+<link rel="stylesheet" href="/static/style.css?v=20261216n">
 </head>
 <body>
 <header class="topbar">
@@ -52,8 +52,13 @@
           </div>
           <button class="btn" type="submit">查詢</button>
         </form>
+        <div class="hot-tabs" id="hotTabs">
+          <button type="button" class="hot-tab on" data-hot-tab="most_active">🔥 Most Active</button>
+          <button type="button" class="hot-tab" data-hot-tab="trending">📈 Trending Now</button>
+          <button type="button" class="hot-tab" data-hot-tab="turnover">💰 成交額排行</button>
+        </div>
         <div class="chips" id="quickChips"></div>
-        <p class="chips-hint muted">按美股即時成交額由大到小排序（活躍≠推薦）</p>
+        <p class="chips-hint muted" id="hotHint">數據即時讀取自 Yahoo Finance · Most Active（活躍≠推薦）</p>
       </div>
       <div id="quoteHead" class="quote-head"></div>
       <div class="ranges" id="ranges"></div>
@@ -341,8 +346,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216m"></script>
-<script src="/static/app.js?v=20261216m"></script>
+<script src="/static/ai-agent.js?v=20261216n"></script>
+<script src="/static/app.js?v=20261216n"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>
