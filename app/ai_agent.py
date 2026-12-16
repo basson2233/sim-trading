@@ -816,26 +816,21 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
                 return out
             return {"ok": False, "error": "feed unavailable"}
 
-        system_prompt = (
-            "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
-            "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問投資建議、問開戶流程）。"
-            "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
-            "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
-            "回覆保持簡潔自然口語化（40~100字內，適合語音朗讀），不要使用 Markdown 符號。"
-        )
-        reply, _ = _run_ollama_loop(
-            system_prompt=system_prompt,
-            user_prompt=text,
+        reply_raw, _ = _run_ollama_loop(
+            system_prompt=reg_system_prompt,
+            user_prompt=reg_user_prompt,
             tools=OPENAI_REGISTER_TOOLS,
             tool_executor=_reg_exec,
             ollama_cfg=ollama_cfg,
         )
-        if reply:
+        if reply_raw:
+            reply, suggestions = _extract_suggestions(reply_raw)
             return {
                 "reply": reply,
                 "action": "analyzing" if prefill_box else "speaking",
                 "prefill": prefill_box,
                 "ai_mode": ollama_cfg["model"],
+                "suggestions": suggestions,
             }
 
     # Offline fallback for registration page (also answers live stock quote queries!)
@@ -937,15 +932,23 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤或查持倉回報時，務必直接調用對應工具執行真實操作！"
             "執行完工具後，用自然親切、簡潔口語化的中文（50~110字內，不要用 Markdown 符號）向用戶彙報真實結果。"
             "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
+            "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+            "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆的簡短選項（每個 4~14 字）。"
         )
-        reply, tools_used = _run_ollama_loop(
+        hist_block = _format_history(history)
+        ol_prompt = f"【當前帳戶數據】{ctx_snapshot}\n"
+        if hist_block:
+            ol_prompt += f"【最近對話紀錄】\n{hist_block}\n"
+        ol_prompt += f"【用戶最新說】{text}"
+        reply_raw, tools_used = _run_ollama_loop(
             system_prompt=system_prompt,
-            user_prompt=f"【當前帳戶數據】{ctx_snapshot}\n【用戶說】{text}",
+            user_prompt=ol_prompt,
             tools=OPENAI_TRADING_TOOLS,
             tool_executor=_trade_exec,
             ollama_cfg=ollama_cfg,
         )
-        if reply:
+        if reply_raw:
+            reply, suggestions = _extract_suggestions(reply_raw)
             pf_after = engine.portfolio(username)
             risk_warn, _, _ = _assess_concentration(pf_after)
             return {
@@ -955,6 +958,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "portfolio_updated": portfolio_updated,
                 "ai_mode": ollama_cfg["model"],
                 "tools_used": tools_used,
+                "suggestions": suggestions,
             }
 
     # 2. Try Gemini 2.5 Flash Function Calling if GEMINI_API_KEY is configured
