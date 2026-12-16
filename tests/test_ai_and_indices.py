@@ -229,5 +229,15 @@ def test_mcp_rpc_and_guest_order_boundary(feed):
     assert call_r.json()["result"]["isError"] is True
     assert call_r.json()["result"]["structuredContent"]["code"] == "AUTH_REQUIRED"
 
+    # 4. Authenticated user chat + trade is saved to story-context (ready for comic generator)
+    authed = _authed_client(feed)
+    authed.post("/api/ai/chat", json={"message": "買入 5 股 AAPL"})
+    story_r = authed.get("/api/me/story-context")
+    assert story_r.status_code == 200
+    story = story_r.json()
+    assert len(story["recent_trades"]) >= 1
+    assert len(story["recent_conversations"]) >= 2
+    assert any("AAPL" in m["text"] for m in story["recent_conversations"])
+
 
 

@@ -20,6 +20,7 @@ from .ai_agent import (
     _execute_tool,
     fetch_us_indices,
 )
+from .cloud_store import get_recent_chat_history
 from .engine import Engine
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -38,14 +39,44 @@ AUTH_REQUIRED_TOOL_NAMES = {
     "place_us_order",
     "sell_all_positions",
     "get_portfolio_summary",
+    "get_user_story_context",
 }
+
+STORY_CONTEXT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_user_story_context",
+        "description": "獲取用戶最近的完整投資故事素材（包含買賣交易紀錄、當前持倉盈虧、以及與 AI 顧問的歷史對話內容），專為後續 AI 漫畫生成與覆盤分析提供上下文。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "最多拉取幾條最近對話與交易，預設 15"},
+            },
+        },
+    },
+}
+
+
+def build_user_story_context(engine: Engine, username: str, limit: int = 15) -> dict[str, Any]:
+    """Assemble structured portfolio + recent trades + AI chat history for comic generation / review."""
+    pf = engine.portfolio(username)
+    trades = (engine.trades(username) or [])[:limit]
+    chats = get_recent_chat_history(engine.db, username, limit=limit * 2)
+    return {
+        "ok": True,
+        "username": username,
+        "total": pf.get("total"),
+        "positions": pf.get("positions") or [],
+        "recent_trades": trades,
+        "recent_conversations": chats,
+    }
 
 
 def list_mcp_tools(authenticated: bool | None = None) -> list[dict[str, Any]]:
     """Return all MCP tool definitions with inputSchema and auth_required metadata."""
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []
-    for raw in (*OPENAI_REGISTER_TOOLS, *OPENAI_TRADING_TOOLS):
+    for raw in (*OPENAI_REGISTER_TOOLS, *OPENAI_TRADING_TOOLS, STORY_CONTEXT_TOOL):
         fn = raw["function"]
         name = fn["name"]
         if name in seen:
@@ -107,6 +138,9 @@ def call_mcp_tool(
         u = str(args.get("username") or "Alex_HKU").strip()
         em = str(args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
         return {"ok": True, "prefilled": {"username": u, "email": em}}
+    if name == "get_user_story_context" and username:
+        lim = max(1, min(50, int(args.get("limit") or 15)))
+        return build_user_story_context(engine, username, limit=lim)
     out, updated = _execute_tool(name, args, engine if username else None, feed, username)
     if isinstance(out, dict):
         out.setdefault("portfolio_updated", updated)
@@ -183,6 +217,12 @@ def handle_mcp_rpc(
                 "description": "Current cash, equity, positions, and unrealized PnL.",
                 "mimeType": "application/json",
             })
+            resources.append({
+                "uri": "sim://account/story",
+                "name": "User Trading & Chat Story Context",
+                "description": "Recent trades, portfolio PnL, and AI chat history for comic generation.",
+                "mimeType": "application/json",
+            })
         return _ok({"resources": resources})
 
     if method == "resources/read":
@@ -200,6 +240,10 @@ def handle_mcp_rpc(
             if not authed:
                 return _err(-32001, "AUTH_REQUIRED: 請先註冊登入以讀取帳戶持倉")
             data = engine.portfolio(username)
+        elif uri == "sim://account/story":
+            if not authed:
+                return _err(-32001, "AUTH_REQUIRED: 請先註冊登入以讀取交易與對話故事素材")
+            data = build_user_story_context(engine, username)
         else:
             return _err(-32602, f"Unknown resource URI: {uri}")
         return _ok({

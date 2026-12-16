@@ -21,7 +21,16 @@ from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
 from .ai_agent import fetch_us_indices, get_ai_status, handle_advisor_chat, handle_register_assist, synthesize_moss_tts
-from .mcp_server import handle_mcp_rpc, list_mcp_tools
+from .cloud_store import (
+    download_sqlite_from_gcs,
+    ensure_chat_schema,
+    get_recent_chat_history,
+    mirror_trade_to_firestore,
+    save_chat_turn,
+    schedule_gcs_sync,
+    upload_sqlite_to_gcs,
+)
+from .mcp_server import build_user_story_context, handle_mcp_rpc, list_mcp_tools
 from .fighter import ai_stats, compute_fighter_stats
 from .rooms import STATUS_FIGHTING, RoomStore, public_fighter
 from .curriculum import (
@@ -73,8 +82,10 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     db_path = db_path or os.environ.get("SIM_DB", str(dd / "sim_trading.db"))
     if db_path != ":memory:":
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        download_sqlite_from_gcs(db_path)
     feed = feed or make_feed(os.environ.get("PRICE_SOURCE", "auto"))
     engine = Engine(db_path, feed)
+    ensure_chat_schema(engine.db)
     auth = AuthService(engine)
     removed = auth.migrate_legacy_users()
     if removed:
@@ -134,6 +145,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         yield
         if task:
             task.cancel()
+        upload_sqlite_to_gcs(db_path)
 
     app = FastAPI(title="模擬股票交易平台", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.engine = engine
@@ -262,6 +274,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         user = guard(auth.register, body.password, body.password_confirm, body.email,
                      ip=client_ip(request))
         set_session_cookie(response, auth.create_session(user["id"]))
+        schedule_gcs_sync(db_path)
         return {"username": user["username"]}
 
     @app.post("/api/auth/login")
@@ -271,6 +284,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         if old:
             auth.delete_session(old)  # rotate session on login
         set_session_cookie(response, auth.create_session(user["id"]))
+        schedule_gcs_sync(db_path)
         return {"username": user["username"]}
 
     @app.post("/api/auth/logout")
@@ -485,7 +499,28 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/ai/chat")
     def ai_advisor_chat(body: AiChatIn, user=Depends(current_user)):
         """Authenticated AI advisor endpoint for voice/text US stock commands & analysis."""
-        return guard(handle_advisor_chat, engine, feed, user["username"], body.message, body.history)
+        hist = body.history if body.history is not None else get_recent_chat_history(engine.db, user["username"], limit=6)
+        res = guard(handle_advisor_chat, engine, feed, user["username"], body.message, hist)
+        save_chat_turn(
+            engine.db,
+            username=user["username"],
+            user_text=body.message,
+            assistant_text=res.get("reply") or "",
+            ai_mode=res.get("ai_mode") or "",
+            tools_used=res.get("tools_used") or [],
+            is_risk_warning=bool(res.get("is_risk_warning")),
+        )
+        if res.get("portfolio_updated"):
+            recent = engine.trades(user["username"])
+            if recent:
+                mirror_trade_to_firestore(user["username"], recent[0])
+        schedule_gcs_sync(db_path)
+        return res
+
+    @app.get("/api/me/story-context")
+    def my_story_context(limit: int = Query(15, ge=1, le=50), user=Depends(current_user)):
+        """Return structured portfolio + recent trades + AI chat history (for comic generation / AI review)."""
+        return guard(build_user_story_context, engine, user["username"], limit)
 
     @app.get("/api/mcp/tools")
     def mcp_tools_catalog(request: Request):
@@ -521,8 +556,11 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     @app.post("/api/me/orders")
     def place(body: OrderIn, user=Depends(current_user)):
-        return guard(engine.place_order, user["username"], body.symbol, body.side, body.type, body.qty,
-                     body.limit_price, reason=body.reason, session=body.session)
+        res = guard(engine.place_order, user["username"], body.symbol, body.side, body.type, body.qty,
+                    body.limit_price, reason=body.reason, session=body.session)
+        mirror_trade_to_firestore(user["username"], res)
+        schedule_gcs_sync(db_path)
+        return res
 
     @app.post("/api/me/orders/{order_id}/cancel")
     def cancel(order_id: int, user=Depends(current_user)):
