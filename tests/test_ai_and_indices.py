@@ -9,6 +9,7 @@ from app.main import create_app
 def _isolate_ai_env(monkeypatch):
     """Keep unit tests deterministic without hitting live local Ollama/Gemini."""
     monkeypatch.setenv("DISABLE_LIVE_IMAGE_GEN", "1")
+    monkeypatch.setenv("SILICONFLOW_API_KEY", "")
     monkeypatch.setenv("GOOGLE_TTS_ENABLED", "0")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("OPENAI_API_KEY", "")

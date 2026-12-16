@@ -129,20 +129,26 @@ def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -
     )
 
 
-def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int = 576, timeout: int = 12) -> tuple[bytes, str] | None:
-    """Attempt real-time comic image generation via SiliconFlow (if key set) or Pollinations.ai."""
+def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int = 576, timeout: int = 15) -> tuple[bytes, str] | None:
+    """Real-time <2s Makoto Shinkai comic generation via SiliconFlow FLUX.1-schnell."""
+    if os.environ.get("DISABLE_LIVE_IMAGE_GEN", "0") == "1":
+        return None
     sf_key = (os.environ.get("SILICONFLOW_API_KEY") or "").strip()
     if sf_key:
+        base_url = (os.environ.get("SILICONFLOW_BASE_URL") or "https://api.siliconflow.cn").strip().rstrip("/")
+        model = (os.environ.get("SILICONFLOW_IMAGE_MODEL") or "black-forest-labs/FLUX.1-schnell").strip()
         try:
             r = requests.post(
-                "https://api.siliconflow.cn/v1/images/generations",
+                f"{base_url}/v1/images/generations",
                 headers={"Authorization": f"Bearer {sf_key}", "Content-Type": "application/json"},
                 json={
-                    "model": os.environ.get("SILICONFLOW_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell"),
+                    "model": model,
                     "prompt": prompt,
                     "image_size": f"{width}x{height}",
+                    "num_inference_steps": 4,
+                    "seed": seed,
                 },
-                timeout=15,
+                timeout=timeout,
             )
             if r.status_code == 200:
                 img_url = ((r.json().get("images") or [{}])[0]).get("url")
@@ -150,21 +156,10 @@ def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int =
                     img_r = requests.get(img_url, timeout=10)
                     if img_r.status_code == 200 and len(img_r.content) > 5000:
                         return img_r.content, img_r.headers.get("content-type", "image/jpeg").split(";")[0]
+            else:
+                log.warning("SiliconFlow image HTTP %s: %s", r.status_code, (r.text or "")[:200])
         except Exception as exc:
             log.warning("SiliconFlow image gen failed: %s", exc)
-
-    if os.environ.get("DISABLE_LIVE_IMAGE_GEN", "0") == "1":
-        return None
-    model = (os.environ.get("POLLINATIONS_MODEL") or "turbo").strip()
-    encoded = quote(prompt[:420], safe="")
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width={width}&height={height}&model={model}&nologo=true&seed={seed}"
-    try:
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
-        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
-        if resp.status_code == 200 and ctype.startswith("image/") and len(resp.content) > 8000:
-            return resp.content, ctype
-    except Exception as exc:
-        log.info("Live Pollinations image gen skipped/timed out: %s", exc)
     return None
 
 
