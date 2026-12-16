@@ -13,7 +13,10 @@ import logging
 import os
 import re
 import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote_plus
 
 import requests
 
@@ -196,12 +199,15 @@ def _strip_think(text: str) -> str:
 
 
 def _extract_suggestions(raw_text: str) -> tuple[str, list[str]]:
-    """Extract trailing [SUGGESTIONS: a | b | c] line from LLM reply and strip it from spoken text."""
+    """Extract [SUGGESTIONS: a | b | c] anywhere in LLM reply (or trailing [a | b | c]) and strip it."""
     text = (raw_text or "").strip()
-    m = re.search(r"[\[\【]\s*SUGGESTIONS\s*[:：]\s*(.+?)\s*[\]\】]\s*$", text, re.IGNORECASE | re.DOTALL)
+    m = re.search(r"[\[\【]\s*SUGGESTIONS\s*[:：]\s*(.+?)\s*[\]\】]", text, re.IGNORECASE | re.DOTALL)
+    if not m:
+        m = re.search(r"[\[\【]\s*([^\[\]\【\】]{2,40}[|｜][^\[\]\【\】]{2,80})\s*[\]\】]\s*$", text, re.DOTALL)
     if not m:
         return text, []
-    clean_reply = text[:m.start()].strip()
+    clean_reply = (text[:m.start()] + " " + text[m.end():]).strip()
+    clean_reply = re.sub(r"\s{2,}", " ", clean_reply)
     raw_items = re.split(r"\s*[|｜/]\s*", m.group(1).strip())
     suggestions: list[str] = []
     for item in raw_items:
@@ -301,6 +307,50 @@ def fetch_us_indices(feed: Any) -> list[dict]:
     return results
 
 
+def fetch_stock_news(symbol: str = "", query: str = "", limit: int = 5) -> dict:
+    """Fetch real-time US stock headlines via Google News RSS & Yahoo Finance RSS (no API key required)."""
+    sym = (symbol or "").strip().upper()
+    q = (query or "").strip()
+    search_q = f"{sym} stock" if sym else (f"{q} stock" if q else "US stock market")
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; SimTradingBot/1.0)"}
+
+    rss_urls = [
+        f"https://news.google.com/rss/search?q={quote_plus(search_q + ' when:3d')}&hl=en-US&gl=US&ceid=US:en",
+    ]
+    if sym:
+        rss_urls.append(f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={quote_plus(sym)}&region=US&lang=en-US")
+
+    headlines: list[dict[str, str]] = []
+    for url in rss_urls:
+        try:
+            resp = requests.get(url, headers=headers, timeout=6)
+            if resp.status_code != 200 or not resp.content:
+                continue
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item"):
+                title = (item.findtext("title") or "").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                src_el = item.find("source")
+                src = (src_el.text or "").strip() if src_el is not None else ""
+                if title:
+                    headlines.append({"title": title, "published": pub, "source": src})
+                if len(headlines) >= limit:
+                    break
+            if headlines:
+                break
+        except Exception:
+            continue
+
+    return {
+        "ok": len(headlines) > 0,
+        "today_utc": today_str,
+        "query": search_q,
+        "headlines": headlines,
+        "note": "如無新聞請如實告知用戶暫時查不到最新新聞，切勿編造！" if not headlines else "請僅根據以上真實新聞標題與發布時間總結回覆用戶，切勿編造未出現的財報或消息。",
+    }
+
+
 def _assess_concentration(portfolio: dict) -> tuple[bool, str | None, float]:
     total = portfolio.get("total") or {}
     equity = max(float(total.get("equity") or 1), 1.0)
@@ -375,6 +425,20 @@ OPENAI_TRADING_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_stock_news",
+            "description": "聯網查詢指定美股或美股大盤最近 1~3 天的真實最新新聞標題與發布日期。只要用戶問新聞、消息、昨晚動態，必須先調用此工具，嚴禁憑記憶編造！",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "美股代號（可選），例如 NVDA, AAPL, TSLA"},
+                    "query": {"type": "string", "description": "新聞關鍵字（可選），例如 Nvidia, Apple, US stock market"},
+                },
+            },
+        },
+    },
 ]
 
 OPENAI_REGISTER_TOOLS = [
@@ -411,6 +475,20 @@ OPENAI_REGISTER_TOOLS = [
             "name": "get_market_indices",
             "description": "查詢標普 500 與納斯達克指數最新漲跌。",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_stock_news",
+            "description": "聯網查詢指定美股或美股大盤最近 1~3 天的真實最新新聞標題與發布日期。只要用戶問新聞、消息、昨晚動態，必須先調用此工具，嚴禁憑記憶編造！",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "美股代號（可選），例如 NVDA, AAPL, TSLA"},
+                    "query": {"type": "string", "description": "新聞關鍵字（可選），例如 Nvidia, Apple, US stock market"},
+                },
+            },
         },
     },
 ]
@@ -488,6 +566,16 @@ def _execute_tool(
 
     if name == "get_market_indices":
         return {"indices": fetch_us_indices(feed)}, False
+
+    if name == "get_stock_news":
+        raw_sym = str(args.get("symbol") or "").strip().upper()
+        raw_q = str(args.get("query") or "").strip()
+        if raw_sym:
+            try:
+                raw_sym = normalize(raw_sym)
+            except Exception:
+                pass
+        return fetch_stock_news(symbol=raw_sym, query=raw_q), False
 
     if name == "get_stock_quote":
         raw_sym = str(args.get("symbol") or "AAPL").strip().upper()
@@ -753,12 +841,14 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     vertex_cfg = get_vertex_config()
     ollama_cfg = get_ollama_config()
 
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     reg_system_prompt = (
-        "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
-        "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問投資建議、問開戶流程）。"
+        f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
+        "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問最新新聞、問投資建議、問開戶流程）。"
         "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
+        "如果客人問某家公司或大盤的新聞、昨晚消息或近期動態，務必先調用 get_stock_news 工具查詢真實最新新聞再總結回覆，嚴禁憑記憶編造財報或過時新聞！"
         "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
-        "回覆保持簡潔自然口語化（40~100字內，適合語音朗讀），不要使用 Markdown 符號。"
+        "回覆保持簡潔自然口語化（40~110字內，適合語音朗讀），不要使用 Markdown 符號。"
         "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
         "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字）。"
     )
@@ -927,10 +1017,12 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 portfolio_updated = True
             return out
 
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         system_prompt = (
-            "你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理。"
-            "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤或查持倉回報時，務必直接調用對應工具執行真實操作！"
-            "執行完工具後，用自然親切、簡潔口語化的中文（50~110字內，不要用 Markdown 符號）向用戶彙報真實結果。"
+            f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理。"
+            "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤、查持倉回報時，務必直接調用對應工具執行真實操作！"
+            "只要用戶問到任何美股新聞、昨晚動態或近期消息，務必先調用 get_stock_news 查詢真實最新新聞標題再總結，嚴禁憑記憶編造財報或過時新聞！"
+            "執行完工具後，用自然親切、簡潔口語化的中文（50~120字內，不要用 Markdown 符號）向用戶彙報真實結果。"
             "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
             "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
             "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆的簡短選項（每個 4~14 字）。"
