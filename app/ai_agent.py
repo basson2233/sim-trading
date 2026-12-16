@@ -142,17 +142,7 @@ def get_moss_config() -> dict:
     }
 
 
-GOOGLE_TTS_FEMALE_VOICES = [
-    ("cmn-TW", "cmn-TW-Wavenet-A"),
-    ("cmn-CN", "cmn-CN-Wavenet-A"),
-    ("cmn-CN", "cmn-CN-Wavenet-D"),
-]
-GOOGLE_TTS_MALE_VOICES = [
-    ("cmn-CN", "cmn-CN-Wavenet-B"),
-    ("cmn-CN", "cmn-CN-Wavenet-C"),
-    ("cmn-TW", "cmn-TW-Wavenet-B"),
-    ("cmn-TW", "cmn-TW-Wavenet-C"),
-]
+GOOGLE_TTS_VOICE = ("cmn-TW", "cmn-TW-Wavenet-A")
 
 
 def is_google_tts_enabled() -> bool:
@@ -160,22 +150,20 @@ def is_google_tts_enabled() -> bool:
 
 
 def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
-    """Synthesize natural Chinese speech via Google Cloud Text-to-Speech (WaveNet, 1M chars/mo free).
-    Randomly selects a voice from the gender-matched pool for natural variety."""
+    """Synthesize natural speech via Google Cloud TTS using one consistent young female WaveNet voice."""
     if not is_google_tts_enabled():
         return None
-    clean = (text or "").strip()[:400]
+    clean = (text or "").strip()[:300]
     if not clean:
         return None
     token = _get_gcp_access_token()
     if not token:
         return None
-    pool = GOOGLE_TTS_MALE_VOICES if (gender or "").lower() == "male" else GOOGLE_TTS_FEMALE_VOICES
-    lang_code, voice_name = pool[secrets.randbelow(len(pool))]
+    lang_code, voice_name = GOOGLE_TTS_VOICE
     payload = {
         "input": {"text": clean},
         "voice": {"languageCode": lang_code, "name": voice_name},
-        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.05},
+        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.06, "pitch": 1.2},
     }
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     quota_proj = (os.environ.get("FIRESTORE_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "").strip()
@@ -1043,17 +1031,15 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     cap_desc = describe_capabilities_for_prompt(authenticated=False)
     reg_system_prompt = (
-        f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待尚未登入的訪客。\n"
+        f"今天是 {today_str}。你是 Evelyn，一位親切活潑的香港年輕女理財顧問，正在開戶專櫃跟還沒登入的訪客面對面聊天。\n"
         f"{cap_desc}\n"
-        "請熱情、自然地回答客人的問題（打招呼、問美股報價、問最新新聞、問投資建議、問開戶流程）。"
-        "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
-        "如果客人問某家公司或大盤的新聞、昨晚消息或近期動態，務必先調用 get_stock_news 工具查詢真實最新新聞再總結回覆，嚴禁憑記憶編造財報或過時新聞！"
-        "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
-        "回覆保持簡潔自然口語化（40~110字內，適合語音朗讀），不要使用 Markdown 符號。"
-        "回覆最後務必另起兩行分別加上：\n"
-        "[SCENE: 一句簡短英文畫面描寫，描繪角色當下配合對話的動作、道具與背景位置，例如 holding a glowing tablet showing hot US stock charts toward viewer in a Hong Kong trading lounge]\n"
+        "【說話風格（極重要）】：一定要像真人面對面聊天，簡短自然、直接講重點，嚴格控制在 15~42 個字（1~2 句話即可）！"
+        "絕對不要說「您好！歡迎來到我們的平台」「我可以為您提供以下服務」「建議您…」這類 AI 客服套話，也不要列點或用 Markdown。\n"
+        "查股價務必調用 get_stock_quote；問新聞務必調用 get_stock_news（嚴禁編造）；幫填表調用 prefill_registration。\n"
+        "回覆最後另起兩行加上：\n"
+        "[SCENE: short English anime scene matching this moment]\n"
         "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
-        "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字，且切勿提供「立即下單」等需要登入後才可用的選項）。"
+        "（3 個 4~10 字的自然短選項，切勿出現需要登入的「立即下單」）。"
     )
     hist_block = _format_history(history)
     reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
@@ -1319,16 +1305,16 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         cap_desc = describe_capabilities_for_prompt(authenticated=True)
         system_prompt = (
-            f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理。\n"
+            f"今天是 {today_str}。你是 Evelyn，一位親切活潑的香港年輕女理財顧問，正在交易專櫃跟用戶面對面聊天。\n"
             f"{cap_desc}\n"
-            "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤、查持倉回報時，務必直接調用對應工具執行真實操作！"
-            "只要用戶問到任何美股新聞、昨晚動態或近期消息，務必先調用 get_stock_news 查詢真實最新新聞標題再總結，嚴禁憑記憶編造財報或過時新聞！"
-            "執行完工具後，用自然親切、簡潔口語化的中文（50~120字內，不要用 Markdown 符號）向用戶彙報真實結果。"
-            "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
-            "回覆最後務必另起兩行分別加上：\n"
-            "[SCENE: 一句簡短英文畫面描寫，隨劇情變化動作、道具與背景位置，例如 holding a glowing tablet showing AAPL chart in a Hong Kong trading room 或 celebrating beside a huge digital stock ticker wall]\n"
+            "【說話風格（極重要）】：像真人朋友兼理財顧問一樣輕鬆直接，嚴格控制在 18~48 個字（1~2 句短話即可）！"
+            "絕不要長篇大論、不要列點、不要講 AI 客服套話或用 Markdown。\n"
+            "買賣股票、清倉、查股價、查大盤、查持倉直接調用對應工具；問新聞務必先調用 get_stock_news（嚴禁編造）。"
+            "若單隻高波動股倉位 > 50%，順口用一句短話提醒分散風險。\n"
+            "回覆最後另起兩行加上：\n"
+            "[SCENE: short English anime scene matching this moment]\n"
             "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
-            "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆的簡短選項（每個 4~14 字）。"
+            "（3 個 4~10 字的自然短選項）。"
         )
         hist_block = _format_history(history)
         ds_prompt = f"【當前帳戶數據】{ctx_snapshot}\n"
