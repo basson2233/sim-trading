@@ -443,21 +443,63 @@
       stopSpeak();
       const mySeq = speakSeq;
       const speakAction = isWarning ? "warning" : "speaking";
-      // Preload all comic slice images in parallel for instant frame transitions
-      list.forEach((b) => { if (b.image_url) { const im = new Image(); im.src = b.image_url; } });
+
+      let activeIdx = 0;
+      const applyFrame = (url, idx) => {
+        if (!url || mySeq !== speakSeq) return;
+        setAvatarUrl(url, `漫畫分鏡 ${idx + 1} / ${list.length}`, "female");
+        stages.forEach((s) => {
+          if (!s || !s.idle) return;
+          s.idle.classList.remove("comic-cutscene-pan");
+          void s.idle.offsetWidth;
+          s.idle.classList.add("comic-cutscene-pan");
+        });
+      };
+
+      // Pipeline: kick off each beat's image independently as we go (never block Beat 1 speech!)
+      const beatImgPromises = {};
+      const startBeatImage = (idx) => {
+        if (idx >= list.length || beatImgPromises[idx]) return;
+        const b = list[idx];
+        if (b.image_url) {
+          beatImgPromises[idx] = Promise.resolve(b.image_url);
+          return;
+        }
+        const sp = String(b.scene_prompt || "").trim();
+        if (!sp) return;
+        beatImgPromises[idx] = fetch("/api/ai/scene/generate", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({scene_prompt: sp, gender: "female", exclude_url: currentAvatarUrl}),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            const url = d && d.image_url ? d.image_url : null;
+            if (url && mySeq === speakSeq && activeIdx === idx) {
+              applyFrame(url, idx);
+            }
+            return url;
+          })
+          .catch(() => null);
+      };
 
       for (let i = 0; i < list.length; i++) {
         if (mySeq !== speakSeq) return true;
+        activeIdx = i;
         const b = list[i];
+
+        // Start current beat's image immediately (if not already started) AND pipeline next beat in background
+        startBeatImage(i);
+        if (i + 1 < list.length) startBeatImage(i + 1);
+
         if (b.image_url) {
-          setAvatarUrl(b.image_url, `漫畫分鏡 ${i + 1} / ${list.length}`, "female");
-          stages.forEach((s) => {
-            if (!s || !s.idle) return;
-            s.idle.classList.remove("comic-cutscene-pan");
-            void s.idle.offsetWidth;
-            s.idle.classList.add("comic-cutscene-pan");
+          applyFrame(b.image_url, i);
+        } else if (beatImgPromises[i]) {
+          beatImgPromises[i].then((url) => {
+            if (url && mySeq === speakSeq && activeIdx === i) applyFrame(url, i);
           });
         }
+
         setComicBubble(b.text, isWarning);
         if (subtitleEl) {
           subtitleEl.textContent = b.text;
@@ -466,7 +508,7 @@
         await speakSingleBeatPromise(b.text, speakAction, mySeq);
         if (mySeq !== speakSeq) return true;
         if (i < list.length - 1) {
-          await new Promise((r) => setTimeout(r, 260));
+          await new Promise((r) => setTimeout(r, 220));
         }
       }
       if (mySeq === speakSeq && !listening) setAction("idle");

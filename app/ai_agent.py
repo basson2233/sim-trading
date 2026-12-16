@@ -1181,16 +1181,18 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            from .comic_avatar import generate_comic_beats
             reply, parsed_beats, suggestions = _extract_beats(reply_raw)
-            rendered_beats = generate_comic_beats(parsed_beats) if (parsed_beats and not avatar_box) else []
+            beats_out = [
+                {"index": i + 1, "text": b["text"], "scene_prompt": b.get("scene_prompt", "")}
+                for i, b in enumerate(parsed_beats)
+            ] if (parsed_beats and not avatar_box) else []
             out_reg: dict[str, Any] = {
                 "reply": reply,
                 "action": "analyzing" if (prefill_box or avatar_box) else "speaking",
                 "prefill": prefill_box,
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "suggestions": suggestions,
-                "beats": rendered_beats,
+                "beats": beats_out,
             }
             if card_box:
                 out_reg["tablet_card"] = card_box[-1]
@@ -1422,9 +1424,11 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            from .comic_avatar import generate_comic_beats
             reply, parsed_beats, suggestions = _extract_beats(reply_raw)
-            rendered_beats = generate_comic_beats(parsed_beats) if (parsed_beats and not avatar_box) else []
+            beats_out = [
+                {"index": i + 1, "text": b["text"], "scene_prompt": b.get("scene_prompt", "")}
+                for i, b in enumerate(parsed_beats)
+            ] if (parsed_beats and not avatar_box) else []
             pf_after = engine.portfolio(username)
             risk_warn, _, _ = _assess_concentration(pf_after)
             out_chat: dict[str, Any] = {
@@ -1435,7 +1439,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "tools_used": tools_used,
                 "suggestions": suggestions,
-                "beats": rendered_beats,
+                "beats": beats_out,
             }
             if card_box:
                 out_chat["tablet_card"] = card_box[-1]

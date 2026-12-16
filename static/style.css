@@ -193,9 +193,17 @@ textarea:focus{outline:none;border-color:var(--accent)}
 @keyframes comicCutscenePan{0%{transform:scale(1.06) translateX(-1.2%)}100%{transform:scale(1) translateX(0)}}
 .ai-avatar-stage .avatar-frame.comic-cutscene-pan{animation:comicCutscenePan 4.5s ease-out forwards}
 /* ---- In-Panel Manga Speech Bubble & Simulated Tablet Card ---- */
-.comic-bubble{position:absolute;top:10px;right:10px;max-width:62%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:14px 14px 4px 14px;padding:7px 11px;font-size:12px;font-weight:700;line-height:1.4;box-shadow:3px 3px 0 rgba(15,23,42,.85);z-index:4;pointer-events:none}
+@keyframes comicBubblePop{0%{opacity:0;transform:scale(.88)}100%{opacity:1;transform:scale(1)}}
+.comic-bubble{position:absolute;top:12px;right:10px;max-width:58%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px;padding:7px 12px;font-size:12px;font-weight:800;line-height:1.4;box-shadow:3px 3px 0 rgba(15,23,42,.88);z-index:5;pointer-events:none;animation:comicBubblePop .22s ease-out}
+.comic-bubble::before{content:"";position:absolute;left:-10px;top:52%;width:0;height:0;border-top:7px solid transparent;border-bottom:7px solid transparent;border-right:10px solid #0f172a;transform:translateY(-50%)}
+.comic-bubble::after{content:"";position:absolute;left:-6px;top:52%;width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-right:8px solid #fff;transform:translateY(-50%)}
 .comic-bubble.warn{background:#fef2f2;border-color:#dc2626;color:#991b1b}
-.ai-fs-bg .comic-bubble{top:72px;left:24px;right:auto;max-width:360px;font-size:14px;padding:10px 14px;border-radius:16px 16px 16px 4px}
+.comic-bubble.warn::before{border-right-color:#dc2626}
+.comic-bubble.warn::after{border-right-color:#fef2f2}
+.ai-fs-bg .comic-bubble{top:34%;left:calc(50% + 92px);right:auto;max-width:min(340px,36vw);font-size:16px;padding:12px 18px;border-width:3px;border-radius:20px;box-shadow:5px 5px 0 rgba(15,23,42,.9)}
+.ai-fs-bg .comic-bubble::before{left:-15px;top:46%;border-top:10px solid transparent;border-bottom:10px solid transparent;border-right:15px solid #0f172a}
+.ai-fs-bg .comic-bubble::after{left:-10px;top:46%;border-top:7px solid transparent;border-bottom:7px solid transparent;border-right:11px solid #fff}
+@media(max-width:768px){.ai-fs-bg .comic-bubble{top:46%;left:50%;transform:translateX(-50%);max-width:84vw;font-size:14px}.ai-fs-bg .comic-bubble::before,.ai-fs-bg .comic-bubble::after{display:none}}
 .comic-tablet-card{position:absolute;right:10px;bottom:10px;background:rgba(15,23,42,.88);border:1.5px solid #38bdf8;border-radius:10px;padding:6px 10px;color:#e0f2fe;font-size:11px;box-shadow:0 4px 16px rgba(56,189,248,.3);backdrop-filter:blur(8px);z-index:4;pointer-events:none;max-width:72%}
 .comic-card-title{font-weight:700;color:#7dd3fc;font-size:11px}
 .comic-card-val{font-weight:700;color:#fff;font-size:12px;margin-top:2px}
