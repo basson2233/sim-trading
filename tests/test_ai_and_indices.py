@@ -8,6 +8,8 @@ from app.main import create_app
 @pytest.fixture(autouse=True)
 def _isolate_ai_env(monkeypatch):
     """Keep unit tests deterministic without hitting live local Ollama/Gemini."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("VERTEX_PROJECT", "")
     monkeypatch.setenv("OLLAMA_URL", "")
     monkeypatch.setenv("OLLAMA_MODEL", "")
@@ -193,6 +195,39 @@ def test_moss_tts_nano_proxy(feed, monkeypatch):
     st = c.get("/api/ai/status").json()
     assert st["tts_connected"] is True
     assert st["tts_model"] == "moss-tts-nano"
+
+
+def test_mcp_rpc_and_guest_order_boundary(feed):
+    """Verify MCP JSON-RPC tools/list & tools/call enforce AUTH_REQUIRED for guests."""
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    guest = TestClient(app, follow_redirects=False)
+
+    # 1. Guest register-assist must refuse placing orders before registration
+    r_ord = guest.post("/api/ai/register-assist", json={"message": "立即下單買入 AAPL"})
+    assert r_ord.status_code == 200
+    assert "註冊" in r_ord.json()["reply"]
+
+    # 2. MCP initialize + tools/list
+    init_r = guest.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert init_r.status_code == 200
+    assert init_r.json()["result"]["serverInfo"]["name"] == "sim-trading-mcp"
+
+    list_r = guest.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tools = list_r.json()["result"]["tools"]
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["get_stock_quote"]["annotations"]["availableNow"] is True
+    assert by_name["place_us_order"]["annotations"]["authRequired"] is True
+    assert by_name["place_us_order"]["annotations"]["availableNow"] is False
+
+    # 3. MCP tools/call blocks guest from placing order with AUTH_REQUIRED
+    call_r = guest.post("/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "place_us_order", "arguments": {"symbol": "AAPL", "side": "BUY", "qty": 10}},
+    })
+    assert call_r.json()["result"]["isError"] is True
+    assert call_r.json()["result"]["structuredContent"]["code"] == "AUTH_REQUIRED"
 
 
 

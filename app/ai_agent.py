@@ -102,6 +102,13 @@ def _get_gcp_access_token() -> str:
     return ""
 
 
+def get_deepseek_config() -> dict:
+    api_key = (os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    base_url = (os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
+    model = (os.environ.get("DEEPSEEK_MODEL") or "deepseek-chat").strip()
+    return {"enabled": bool(api_key), "api_key": api_key, "base_url": base_url, "model": model}
+
+
 def get_gemini_api_key() -> str:
     return (os.environ.get("GEMINI_API_KEY") or os.environ.get("VITE_GEMINI_API_KEY") or "").strip()
 
@@ -162,12 +169,17 @@ def synthesize_moss_tts(text: str) -> tuple[bytes, str] | None:
 
 
 def get_ai_status() -> dict:
+    deepseek = get_deepseek_config()
     vertex = get_vertex_config()
     ollama = get_ollama_config()
     gemini_key = get_gemini_api_key()
     moss = get_moss_config()
 
-    if vertex["enabled"]:
+    if deepseek["enabled"]:
+        connected = True
+        model = deepseek["model"]
+        llm_label = f"DeepSeek ({deepseek['model']})"
+    elif vertex["enabled"]:
         connected = True
         model = vertex["model"]
         llm_label = f"Vertex AI ({vertex['model']})"
@@ -590,6 +602,74 @@ def _execute_tool(
 
 
 # ---------------------------------------------------------------------------
+# DeepSeek / OpenAI-Compatible Native Tool-Calling Loop
+# ---------------------------------------------------------------------------
+def _run_openai_compat_loop(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    tools: list[dict],
+    tool_executor: Any,
+    cfg: dict,
+) -> tuple[str | None, list[str]]:
+    url = f"{cfg['base_url']}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {cfg['api_key']}",
+        "Content-Type": "application/json",
+    }
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    tools_used: list[str] = []
+    try:
+        for _ in range(4):
+            payload: dict[str, Any] = {
+                "model": cfg["model"],
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": "auto",
+                "temperature": 0.4,
+                "max_tokens": 500,
+            }
+            resp = requests.post(url, headers=headers, json=payload, timeout=25)
+            if resp.status_code != 200:
+                log.warning("DeepSeek/OpenAI HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
+                return None, tools_used
+            choices = resp.json().get("choices") or []
+            if not choices:
+                return None, tools_used
+            msg = choices[0].get("message") or {}
+            messages.append(msg)
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                reply = _strip_think(msg.get("content") or "")
+                return (reply or None), tools_used
+
+            for call in tool_calls:
+                fn = call.get("function") or {}
+                fn_name = fn.get("name", "")
+                fn_args = fn.get("arguments") or {}
+                if isinstance(fn_args, str):
+                    try:
+                        fn_args = json.loads(fn_args)
+                    except Exception:
+                        fn_args = {}
+                tools_used.append(fn_name)
+                out = tool_executor(fn_name, fn_args)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or f"call_{len(tools_used)}",
+                    "content": json.dumps(out, ensure_ascii=False),
+                })
+    except Exception as exc:
+        log.warning("DeepSeek/OpenAI loop error: %s", exc)
+        return None, tools_used
+    return None, tools_used
+
+
+# ---------------------------------------------------------------------------
 # Local Ollama Native Tool-Calling Loop
 # ---------------------------------------------------------------------------
 def _run_ollama_loop(
@@ -836,24 +916,62 @@ def _run_gemini_trading_with_endpoint(
 
 
 def handle_register_assist(message: str, feed: Any = None, history: list[dict] | None = None) -> dict:
-    """Interactive AI helper on the registration page (pre-auth), powered by Vertex AI / Ollama / Gemini with live quote lookup."""
+    """Interactive AI helper on the registration page (pre-auth), powered by DeepSeek / Vertex / Ollama with MCP auth boundaries."""
+    from .mcp_server import describe_capabilities_for_prompt
+
     text = (message or "").strip()
+    deepseek_cfg = get_deepseek_config()
     vertex_cfg = get_vertex_config()
     ollama_cfg = get_ollama_config()
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cap_desc = describe_capabilities_for_prompt(authenticated=False)
     reg_system_prompt = (
-        f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待客人。"
-        "請熱情、自然地回答客人的任何問題（打招呼、問美股報價、問最新新聞、問投資建議、問開戶流程）。"
+        f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理，目前正在開戶註冊專櫃接待尚未登入的訪客。\n"
+        f"{cap_desc}\n"
+        "請熱情、自然地回答客人的問題（打招呼、問美股報價、問最新新聞、問投資建議、問開戶流程）。"
         "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
         "如果客人問某家公司或大盤的新聞、昨晚消息或近期動態，務必先調用 get_stock_news 工具查詢真實最新新聞再總結回覆，嚴禁憑記憶編造財報或過時新聞！"
         "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
         "回覆保持簡潔自然口語化（40~110字內，適合語音朗讀），不要使用 Markdown 符號。"
         "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
-        "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字）。"
+        "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字，且切勿提供「立即下單」等需要登入後才可用的選項）。"
     )
     hist_block = _format_history(history)
     reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
+
+    def _make_reg_exec(prefill_box: dict[str, str]):
+        def _exec(fn_name: str, fn_args: dict) -> dict:
+            if fn_name == "prefill_registration":
+                u = str(fn_args.get("username") or "Alex_HKU").strip()
+                em = str(fn_args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
+                prefill_box["username"] = u
+                prefill_box["email"] = em
+                return {"ok": True, "prefilled": prefill_box}
+            if feed is not None:
+                out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
+                return out
+            return {"ok": False, "error": "feed unavailable"}
+        return _exec
+
+    if deepseek_cfg["enabled"]:
+        prefill_box: dict[str, str] = {}
+        reply_raw, _ = _run_openai_compat_loop(
+            system_prompt=reg_system_prompt,
+            user_prompt=reg_user_prompt,
+            tools=OPENAI_REGISTER_TOOLS,
+            tool_executor=_make_reg_exec(prefill_box),
+            cfg=deepseek_cfg,
+        )
+        if reply_raw:
+            reply, suggestions = _extract_suggestions(reply_raw)
+            return {
+                "reply": reply,
+                "action": "analyzing" if prefill_box else "speaking",
+                "prefill": prefill_box,
+                "ai_mode": f"deepseek:{deepseek_cfg['model']}",
+                "suggestions": suggestions,
+            }
 
     if vertex_cfg["enabled"]:
         ep = _vertex_endpoint_and_headers(vertex_cfg)
@@ -939,6 +1057,16 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
         except Exception:
             pass
 
+    # Guest tried to buy/sell/place order before registering
+    if any(k in lower for k in ("下單", "下单", "購買", "购买", "買入", "买入", "賣出", "卖出", "買股", "买股", "建倉", "建仓")):
+        return {
+            "reply": "您目前還沒有註冊開戶，我暫時無法幫您下單喔！請先在右側填寫電郵與密碼完成註冊（或告訴我用戶名，我幫您預填），開戶領取 USD 1,000,000 後就能立刻買賣美股！",
+            "action": "warning",
+            "prefill": {},
+            "ai_mode": "local-fallback",
+            "suggestions": ["幫我預填開戶表單", "先查蘋果最新股價", "新手建議買什麼"],
+        }
+
     email_match = re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", text)
     reserved = {"vip", "ai", "usd", "kyc", "etf", "sim"}
     tokens = re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{2,18})\b", text)
@@ -963,10 +1091,83 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
 
 
 def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, history: list[dict] | None = None) -> dict:
-    """Process user voice/text command using Vertex AI -> Ollama -> Gemini API -> offline rule fallback."""
+    """Process user voice/text command using DeepSeek -> Vertex AI -> Ollama -> Gemini API -> offline rule fallback."""
+    from .mcp_server import describe_capabilities_for_prompt
+
     text = (message or "").strip()
 
-    # 0. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
+    # 0a. Try DeepSeek (24/7 always-on, HK-friendly, native Function Calling)
+    deepseek_cfg = get_deepseek_config()
+    if deepseek_cfg["enabled"]:
+        pf_init = engine.portfolio(username)
+        idx_init = fetch_us_indices(feed)
+        ctx_snapshot = json.dumps(
+            {
+                "total": pf_init.get("total"),
+                "positions": [
+                    {
+                        "symbol": p["symbol"],
+                        "qty": p["qty"],
+                        "available_qty": p["available_qty"],
+                        "price": p["price"],
+                        "market_value": p["market_value"],
+                        "unrealized_pnl": p["unrealized_pnl"],
+                    }
+                    for p in (pf_init.get("positions") or [])
+                ],
+                "indices": idx_init,
+            },
+            ensure_ascii=False,
+        )
+        portfolio_updated = False
+
+        def _ds_exec(fn_name: str, fn_args: dict) -> dict:
+            nonlocal portfolio_updated
+            out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
+            if updated:
+                portfolio_updated = True
+            return out
+
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        cap_desc = describe_capabilities_for_prompt(authenticated=True)
+        system_prompt = (
+            f"今天是 {today_str}。你是 Evelyn，香港私人銀行模擬美股平台的年輕活力 AI 客戶經理。\n"
+            f"{cap_desc}\n"
+            "請先準確理解用戶的語音或文字意圖：需要買賣股票、賣出全部股票清倉、查股價、查標普/納指大盤、查持倉回報時，務必直接調用對應工具執行真實操作！"
+            "只要用戶問到任何美股新聞、昨晚動態或近期消息，務必先調用 get_stock_news 查詢真實最新新聞標題再總結，嚴禁憑記憶編造財報或過時新聞！"
+            "執行完工具後，用自然親切、簡潔口語化的中文（50~120字內，不要用 Markdown 符號）向用戶彙報真實結果。"
+            "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
+            "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+            "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆的簡短選項（每個 4~14 字）。"
+        )
+        hist_block = _format_history(history)
+        ds_prompt = f"【當前帳戶數據】{ctx_snapshot}\n"
+        if hist_block:
+            ds_prompt += f"【最近對話紀錄】\n{hist_block}\n"
+        ds_prompt += f"【用戶最新說】{text}"
+
+        reply_raw, tools_used = _run_openai_compat_loop(
+            system_prompt=system_prompt,
+            user_prompt=ds_prompt,
+            tools=OPENAI_TRADING_TOOLS,
+            tool_executor=_ds_exec,
+            cfg=deepseek_cfg,
+        )
+        if reply_raw:
+            reply, suggestions = _extract_suggestions(reply_raw)
+            pf_after = engine.portfolio(username)
+            risk_warn, _, _ = _assess_concentration(pf_after)
+            return {
+                "reply": reply,
+                "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
+                "is_risk_warning": risk_warn,
+                "portfolio_updated": portfolio_updated,
+                "ai_mode": f"deepseek:{deepseek_cfg['model']}",
+                "tools_used": tools_used,
+                "suggestions": suggestions,
+            }
+
+    # 0b. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
     vertex_cfg = get_vertex_config()
     if vertex_cfg["enabled"]:
         ep = _vertex_endpoint_and_headers(vertex_cfg)

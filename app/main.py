@@ -21,6 +21,7 @@ from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
 from .ai_agent import fetch_us_indices, get_ai_status, handle_advisor_chat, handle_register_assist, synthesize_moss_tts
+from .mcp_server import handle_mcp_rpc, list_mcp_tools
 from .fighter import ai_stats, compute_fighter_stats
 from .rooms import STATUS_FIGHTING, RoomStore, public_fighter
 from .curriculum import (
@@ -485,6 +486,25 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     def ai_advisor_chat(body: AiChatIn, user=Depends(current_user)):
         """Authenticated AI advisor endpoint for voice/text US stock commands & analysis."""
         return guard(handle_advisor_chat, engine, feed, user["username"], body.message, body.history)
+
+    @app.get("/api/mcp/tools")
+    def mcp_tools_catalog(request: Request):
+        """Inspect MCP tool catalog and current session permission boundaries."""
+        user = auth.session_user(request.cookies.get(cookie_name))
+        return {
+            "authenticated": bool(user),
+            "tools": list_mcp_tools(authenticated=bool(user)),
+        }
+
+    @app.post("/mcp")
+    async def mcp_endpoint(request: Request):
+        """Standard MCP JSON-RPC 2.0 HTTP endpoint (initialize, tools/list, tools/call, resources/*)."""
+        user = auth.session_user(request.cookies.get(cookie_name))
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, status_code=400)
+        return handle_mcp_rpc(payload, engine=engine, feed=feed, username=(user["username"] if user else None))
 
     # ------------------------------------------------------------- the logged-in user's account
     @app.get("/api/me/portfolio")
