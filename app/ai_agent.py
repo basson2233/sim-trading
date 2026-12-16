@@ -192,6 +192,38 @@ def _strip_think(text: str) -> str:
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "").strip()
 
 
+def _extract_suggestions(raw_text: str) -> tuple[str, list[str]]:
+    """Extract trailing [SUGGESTIONS: a | b | c] line from LLM reply and strip it from spoken text."""
+    text = (raw_text or "").strip()
+    m = re.search(r"[\[\【]\s*SUGGESTIONS\s*[:：]\s*(.+?)\s*[\]\】]\s*$", text, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return text, []
+    clean_reply = text[:m.start()].strip()
+    raw_items = re.split(r"\s*[|｜/]\s*", m.group(1).strip())
+    suggestions: list[str] = []
+    for item in raw_items:
+        s = item.strip().strip("\"'「」『』").strip()
+        if s and len(s) <= 24 and s not in suggestions:
+            suggestions.append(s)
+        if len(suggestions) >= 3:
+            break
+    return clean_reply, suggestions
+
+
+def _format_history(history: list[dict] | None) -> str:
+    if not history:
+        return ""
+    lines: list[str] = []
+    for item in history[-6:]:
+        if not isinstance(item, dict):
+            continue
+        role = "用戶" if item.get("role") == "user" else "Evelyn"
+        txt = str(item.get("text") or "").strip()[:160]
+        if txt:
+            lines.append(f"{role}：{txt}")
+    return "\n".join(lines)
+
+
 def _parse_cn_number(token: str) -> int | None:
     token = (token or "").strip()
     if not token:
@@ -603,6 +635,7 @@ def _run_gemini_agent_loop(
     username: str,
     user_message: str,
     api_key: str,
+    history: list[dict] | None = None,
 ) -> dict | None:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
     return _run_gemini_trading_with_endpoint(
@@ -613,6 +646,7 @@ def _run_gemini_agent_loop(
         feed=feed,
         username=username,
         user_message=user_message,
+        history=history,
     )
 
 
@@ -625,6 +659,7 @@ def _run_gemini_trading_with_endpoint(
     feed: Any,
     username: str,
     user_message: str,
+    history: list[dict] | None = None,
 ) -> dict | None:
     pf_init = engine.portfolio(username)
     idx_init = fetch_us_indices(feed)
@@ -652,6 +687,8 @@ def _run_gemini_trading_with_endpoint(
         "當用戶需要買賣股票、清倉、查大盤、查報價或查持倉時，務必直接調用對應工具執行真實操作，"
         "再用親切自然口語化的中文（50~120字內，不要使用 Markdown 符號）回覆用戶。"
         "若單隻高波動美股倉位超過總資產 50%，提醒控制回撤與分散投資。"
+        "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+        "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆或點擊的簡短選項（每個 4~14 字，不要重複固定模板）。"
     )
     portfolio_updated = False
 
@@ -662,14 +699,23 @@ def _run_gemini_trading_with_endpoint(
             portfolio_updated = True
         return out
 
-    reply_text, tools_used = _run_gemini_http_loop(
+    hist_block = _format_history(history)
+    user_prompt = f"【當前帳戶快照】{ctx_snapshot}\n"
+    if hist_block:
+        user_prompt += f"【最近對話紀錄】\n{hist_block}\n"
+    user_prompt += f"【用戶最新說】{user_message}"
+
+    reply_raw, tools_used = _run_gemini_http_loop(
         url=url,
         headers=headers,
         system_prompt=system_prompt,
-        user_prompt=f"【當前帳戶快照】{ctx_snapshot}\n【用戶說】{user_message}",
+        user_prompt=user_prompt,
         tools=GEMINI_TRADING_TOOLS,
         tool_executor=_exec,
     )
+    if not reply_raw:
+        return None
+    reply_text, suggestions = _extract_suggestions(reply_raw)
     if not reply_text:
         return None
     pf_after = engine.portfolio(username)
@@ -681,10 +727,11 @@ def _run_gemini_trading_with_endpoint(
         "portfolio_updated": portfolio_updated,
         "ai_mode": model_label,
         "tools_used": tools_used,
+        "suggestions": suggestions,
     }
 
 
-def handle_register_assist(message: str, feed: Any = None) -> dict:
+def handle_register_assist(message: str, feed: Any = None, history: list[dict] | None = None) -> dict:
     """Interactive AI helper on the registration page (pre-auth), powered by Vertex AI / Ollama / Gemini with live quote lookup."""
     text = (message or "").strip()
     vertex_cfg = get_vertex_config()
@@ -696,7 +743,11 @@ def handle_register_assist(message: str, feed: Any = None) -> dict:
         "如果客人問某隻美股的股價，務必調用 get_stock_quote 工具查詢真實報價再回答；"
         "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
         "回覆保持簡潔自然口語化（40~100字內，適合語音朗讀），不要使用 Markdown 符號。"
+        "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+        "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字）。"
     )
+    hist_block = _format_history(history)
+    reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
 
     if vertex_cfg["enabled"]:
         ep = _vertex_endpoint_and_headers(vertex_cfg)
@@ -716,20 +767,22 @@ def handle_register_assist(message: str, feed: Any = None) -> dict:
                     return out
                 return {"ok": False, "error": "feed unavailable"}
 
-            reply, _ = _run_gemini_http_loop(
+            reply_raw, _ = _run_gemini_http_loop(
                 url=url,
                 headers=headers,
                 system_prompt=reg_system_prompt,
-                user_prompt=text,
+                user_prompt=reg_user_prompt,
                 tools=GEMINI_REGISTER_TOOLS,
                 tool_executor=_v_reg_exec,
             )
-            if reply:
+            if reply_raw:
+                reply, suggestions = _extract_suggestions(reply_raw)
                 return {
                     "reply": reply,
                     "action": "analyzing" if prefill_box else "speaking",
                     "prefill": prefill_box,
                     "ai_mode": f"vertex:{vertex_cfg['model']}",
+                    "suggestions": suggestions,
                 }
 
     if ollama_cfg["enabled"]:
@@ -808,11 +861,11 @@ def handle_register_assist(message: str, feed: Any = None) -> dict:
     }
 
 
-def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str) -> dict:
+def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, history: list[dict] | None = None) -> dict:
     """Process user voice/text command using Vertex AI -> Ollama -> Gemini API -> offline rule fallback."""
     text = (message or "").strip()
 
-    # 0. Try Google Cloud Vertex AI Gemini 2.5 Flash first (24/7 always-on on Cloud Run)
+    # 0. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
     vertex_cfg = get_vertex_config()
     if vertex_cfg["enabled"]:
         ep = _vertex_endpoint_and_headers(vertex_cfg)
@@ -826,6 +879,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str) 
                 feed=feed,
                 username=username,
                 user_message=text,
+                history=history,
             )
             if vertex_result is not None:
                 return vertex_result
@@ -890,7 +944,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str) 
     # 2. Try Gemini 2.5 Flash Function Calling if GEMINI_API_KEY is configured
     api_key = get_gemini_api_key()
     if api_key:
-        gemini_result = _run_gemini_agent_loop(engine, feed, username, text, api_key)
+        gemini_result = _run_gemini_agent_loop(engine, feed, username, text, api_key, history=history)
         if gemini_result is not None:
             return gemini_result
 

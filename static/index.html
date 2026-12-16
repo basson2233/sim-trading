@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216d">
+<link rel="stylesheet" href="/static/style.css?v=20261216e">
 </head>
 <body>
 <header class="topbar">
@@ -167,11 +167,7 @@
     <span id="tradeAiBadge" class="ai-action-badge idle">在線待命</span>
   </div>
   <div id="tradeAiChat" class="ai-chat-log"></div>
-  <div class="ai-quick-row">
-    <button type="button" class="chip" data-trade-ai="看標普和納斯達克大盤">標普/納指</button>
-    <button type="button" class="chip" data-trade-ai="分析我的持倉和回報">持倉回報</button>
-    <button type="button" class="chip" data-trade-ai="買入 10 股 AAPL">買 10 股 AAPL</button>
-  </div>
+  <div id="tradeQuickChips" class="ai-quick-row hidden"></div>
   <div id="tradeVoiceConfirm" class="ai-voice-confirm hidden">
     <div class="ai-voice-confirm-label">🎙️ 語音識別結果（可直接修改文字，確認後再發送）：</div>
     <input type="text" id="tradeVoiceConfirmText" class="ai-voice-confirm-text" placeholder="可在此修改識別文字再按確認發送…">
@@ -242,13 +238,7 @@
         <button type="submit" class="btn primary">發送</button>
       </form>
     </div>
-    <div class="ai-fs-quick">
-      <button type="button" class="chip" data-trade-ai="看標普和納斯達克大盤">標普 / 納指</button>
-      <button type="button" class="chip" data-trade-ai="分析我的持倉和回報">持倉體檢</button>
-      <button type="button" class="chip" data-trade-ai="買入 10 股 AAPL">買 10 股 AAPL</button>
-      <button type="button" class="chip" data-trade-ai="買入 10 股 NVDA">買 10 股 NVDA</button>
-      <button type="button" class="chip" data-trade-ai="賣出 10 股 AAPL">賣 10 股 AAPL</button>
-    </div>
+    <div id="fsQuickChips" class="ai-fs-quick hidden"></div>
   </div>
 </div>
 
@@ -331,8 +321,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216d"></script>
-<script src="/static/app.js?v=20261216d"></script>
+<script src="/static/ai-agent.js?v=20261216e"></script>
+<script src="/static/app.js?v=20261216e"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>

@@ -457,6 +457,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     class AiChatIn(BaseModel):
         message: str
+        history: Optional[list[dict]] = None
 
     @app.get("/api/ai/status")
     def ai_status():
@@ -478,12 +479,12 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/ai/register-assist")
     def ai_register_assist(body: AiChatIn):
         """Lightweight AI interactive registration guide (available before login, with live quote lookup)."""
-        return handle_register_assist(body.message, feed=feed)
+        return handle_register_assist(body.message, feed=feed, history=body.history)
 
     @app.post("/api/ai/chat")
     def ai_advisor_chat(body: AiChatIn, user=Depends(current_user)):
         """Authenticated AI advisor endpoint for voice/text US stock commands & analysis."""
-        return guard(handle_advisor_chat, engine, feed, user["username"], body.message)
+        return guard(handle_advisor_chat, engine, feed, user["username"], body.message, body.history)
 
     # ------------------------------------------------------------- the logged-in user's account
     @app.get("/api/me/portfolio")

@@ -647,18 +647,45 @@ function setAiFullscreen(open) {
   }
 }
 
+let tradeAiHistory = [];
+
+function renderTradeAiSuggestions(suggestions) {
+  const list = Array.isArray(suggestions) ? suggestions.filter(Boolean).slice(0, 3) : [];
+  ["#tradeQuickChips", "#fsQuickChips"].forEach((sel) => {
+    const wrap = $(sel);
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    wrap.classList.toggle("hidden", list.length === 0);
+    list.forEach((txt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = txt;
+      btn.addEventListener("click", () => sendTradeAiMessage(txt));
+      wrap.appendChild(btn);
+    });
+  });
+}
+
 async function sendTradeAiMessage(text) {
   if (!tradeAiCtrl) return;
   tradeAiCtrl.appendMessage("user", text);
   tradeAiCtrl.setAction("analyzing");
+  renderTradeAiSuggestions([]);
+  const histToSend = tradeAiHistory.slice(-6);
+  tradeAiHistory.push({role: "user", text});
   try {
-    const res = await api("/api/ai/chat", {method: "POST", body: {message: text}});
-    tradeAiCtrl.appendMessage("assistant", res.reply || "已處理您的請求。", !!res.is_risk_warning);
+    const res = await api("/api/ai/chat", {method: "POST", body: {message: text, history: histToSend}});
+    const reply = res.reply || "已處理您的請求。";
+    tradeAiHistory.push({role: "assistant", text: reply});
+    if (tradeAiHistory.length > 12) tradeAiHistory = tradeAiHistory.slice(-12);
+    tradeAiCtrl.appendMessage("assistant", reply, !!res.is_risk_warning);
+    renderTradeAiSuggestions(res.suggestions);
     if (res.portfolio_updated) {
       refreshAccount();
       loadIndices();
     }
-    tradeAiCtrl.speak(res.reply, res.is_risk_warning ? "warning" : "speaking");
+    tradeAiCtrl.speak(reply, res.is_risk_warning ? "warning" : "speaking");
   } catch (err) {
     tradeAiCtrl.setAction("warning");
     tradeAiCtrl.appendMessage("assistant", "❌ " + err.message, true);
