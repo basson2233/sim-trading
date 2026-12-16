@@ -938,8 +938,12 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             raise HTTPException(400, "未設定 Google 登入（GOOGLE_CLIENT_ID 未設定）")
         state = auth.begin_oauth()
         resp = RedirectResponse(google.authorization_url(state), status_code=302)
-        resp.set_cookie(OAUTH_COOKIE, state, max_age=OAUTH_STATE_TTL, httponly=True, samesite="lax",
-                        secure=cookie_secure, path="/")
+        if cookie_name == "__session":
+            resp.set_cookie("__session", f"oauth:{state}", max_age=OAUTH_STATE_TTL, httponly=True,
+                            samesite="lax", secure=cookie_secure, path="/")
+        else:
+            resp.set_cookie(OAUTH_COOKIE, state, max_age=OAUTH_STATE_TTL, httponly=True, samesite="lax",
+                            secure=cookie_secure, path="/")
         return resp
 
     @app.get("/auth/google/callback")
@@ -949,10 +953,17 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             raise HTTPException(400, "未設定 Google 登入（GOOGLE_CLIENT_ID 未設定）")
         if error:
             raise HTTPException(400, "Google 登入已取消或失敗")
-        user = guard(auth.login_with_google, code, state, request.cookies.get(OAUTH_COOKIE), google)
+        cookie_state = request.cookies.get(OAUTH_COOKIE)
+        if not cookie_state and cookie_name == "__session":
+            raw_sess = request.cookies.get("__session") or ""
+            if raw_sess.startswith("oauth:"):
+                cookie_state = raw_sess[6:]
+        user = guard(auth.login_with_google, code, state, cookie_state, google)
         resp = RedirectResponse("/", status_code=303)
         set_session_cookie(resp, auth.create_session(user["id"]))
-        resp.delete_cookie(OAUTH_COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_secure)
+        if cookie_name != "__session":
+            resp.delete_cookie(OAUTH_COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_secure)
+        schedule_gcs_sync(db_path)
         return resp
 
     @app.middleware("http")

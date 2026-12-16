@@ -151,9 +151,16 @@ class AuthService:
     def authenticate(self, email, password, ip="?"):
         if self.ip_fail.blocked(ip):
             raise RateLimited("登入失敗次數太多，請 15 分鐘後再試")
-        email = (email or "").strip().lower()
+        raw = (email or "").strip()
+        low = raw.lower()
         password = password or ""
-        row = self.db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone() if email else None
+        if raw:
+            if "@" in raw:
+                row = self.db.execute("SELECT * FROM users WHERE email = ?", (low,)).fetchone()
+            else:
+                row = self.db.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (raw,)).fetchone()
+        else:
+            row = None
         now = time.time()
         if row and row["locked_until"] > now:
             mins = int((row["locked_until"] - now) // 60) + 1
@@ -442,12 +449,12 @@ def _consume_oauth_state(self, state, cookie_state):
 
 def _username_from_email(self, email):
     """Privacy: do not derive public username from email local-part.
-    Assign a numeric handle like u482917 instead."""
+    Assign a Chinese privacy handle like 用戶482917 instead."""
     for _ in range(64):
-        candidate = "u" + f"{secrets.randbelow(1_000_000):06d}"
+        candidate = "用戶" + f"{secrets.randbelow(1_000_000):06d}"
         if not self.db.execute("SELECT 1 FROM users WHERE username = ?", (candidate,)).fetchone():
             return candidate
-    return "u" + secrets.token_hex(4)[:8]
+    return "用戶" + secrets.token_hex(4)[:8]
 
 
 def _google_verified(info):

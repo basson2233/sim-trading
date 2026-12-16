@@ -47,13 +47,13 @@ def test_register_validation(auth):
     with pytest.raises(TradingError, match="最少"):
         auth.register("1234567", "1234567", "alice@example.com")
     user = auth.register(PW, PW, "alice@example.com")
-    assert re.fullmatch(r"u\d{6}", user["username"]) or re.fullmatch(r"u[0-9a-f]{8}", user["username"])
+    assert re.fullmatch(r"用戶\d{6}", user["username"]) or re.fullmatch(r"用戶[0-9a-f]{8}", user["username"])
     with pytest.raises(TradingError, match="電郵"):
         auth.register(PW, PW, "alice@example.com")
     # client-supplied username is ignored (keyword only)
     other = auth.register(PW, PW, "bob@example.com", username="should-be-ignored")
     assert other["username"] != "should-be-ignored"
-    assert re.fullmatch(r"u\d{6}", other["username"]) or re.fullmatch(r"u[0-9a-f]{8}", other["username"])
+    assert re.fullmatch(r"用戶\d{6}", other["username"]) or re.fullmatch(r"用戶[0-9a-f]{8}", other["username"])
     stored = auth.db.execute("SELECT password_hash FROM users WHERE id=?", (user["id"],)).fetchone()[0]
     assert stored.startswith("scrypt$") and PW not in stored
 
@@ -61,7 +61,7 @@ def test_register_validation(auth):
 def test_register_assigns_privacy_handle_like_google(auth):
     """Email signup gets the same u###### privacy handle as Google OAuth."""
     u = auth.register(PW, PW, "privacy@example.com")
-    assert re.fullmatch(r"u\d{6}", u["username"])
+    assert re.fullmatch(r"用戶\d{6}", u["username"])
     # rename still works
     out = auth.change_username(u["id"], "student01")
     assert out["username"] == "student01"
@@ -72,6 +72,8 @@ def test_authenticate(auth):
     _reg(auth, "alice@example.com", "alice")
     assert auth.authenticate("alice@example.com", PW)["username"] == "alice"
     assert auth.authenticate("Alice@Example.com", PW)["username"] == "alice"  # case-insensitive
+    assert auth.authenticate("alice", PW)["username"] == "alice"  # username login
+    assert auth.authenticate("ALICE", PW)["username"] == "alice"  # username case-insensitive
     with pytest.raises(AuthError, match="電郵或密碼錯誤"):
         auth.authenticate("alice@example.com", "wrong-password")
     with pytest.raises(AuthError, match="電郵或密碼錯誤"):   # same message for unknown users

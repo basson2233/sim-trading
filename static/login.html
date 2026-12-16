@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216e">
+<link rel="stylesheet" href="/static/style.css?v=20261216f">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -57,7 +57,7 @@
       </div>
 
       <form id="loginForm" class="order-form" autocomplete="on">
-        <label>電郵<input id="lEmail" name="email" type="email" autocomplete="email" required maxlength="254"></label>
+        <label>電郵或用戶名<input id="lEmail" name="email" type="text" autocomplete="username" required maxlength="254" placeholder="輸入電郵或用戶名（如 gemini）"></label>
         <label>密碼<input id="lPass" name="password" type="password" autocomplete="current-password" required></label>
         <button class="btn primary big">登入</button>
         <a id="googleBtn" class="btn ghost big google-btn hidden" href="/auth/google/start">用 Google 登入</a>
@@ -66,7 +66,7 @@
       </form>
 
       <form id="registerForm" class="order-form hidden" autocomplete="on">
-        <label>用戶名 <small class="muted">（選填，2–20 字，留空將自動分配代號）</small>
+        <label>用戶名 <small class="muted">（選填，2–20 字，留空將自動分配隱私代號「用戶+隨機數字」）</small>
           <input id="rUsername" name="username" type="text" autocomplete="username" maxlength="20" placeholder="例如 Alex_HKU">
         </label>
         <label>電郵<input id="rEmail" name="email" type="email" autocomplete="email" required maxlength="254">
@@ -83,7 +83,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216e"></script>
+<script src="/static/ai-agent.js?v=20261216f"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);

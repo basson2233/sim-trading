@@ -58,7 +58,7 @@ def test_register_sets_secure_session_cookie(app):
     })
     assert raw.status_code == 200
     assigned = raw.json()["username"]
-    assert re.fullmatch(r"u\d{6}", assigned) or re.fullmatch(r"u[0-9a-f]{8}", assigned)
+    assert re.fullmatch(r"用戶\d{6}", assigned) or re.fullmatch(r"用戶[0-9a-f]{8}", assigned)
     assert assigned != "client-supplied-ignored"
     sc = raw.headers["set-cookie"].lower()
     assert f"{COOKIE}=" in sc and "httponly" in sc and "samesite=lax" in sc and "max-age=604800" in sc
