@@ -188,22 +188,47 @@ def save_chat_turn(
 def get_recent_chat_history(db: Any, username: str, limit: int = 20) -> list[dict[str, Any]]:
     ensure_chat_schema(db)
     rows = list(db.execute(
-        "SELECT role, content, ai_mode, tools_used, is_risk_warning, created_at FROM ai_messages "
+        "SELECT id, role, content, ai_mode, tools_used, is_risk_warning, created_at FROM ai_messages "
         "WHERE username = ? ORDER BY id DESC LIMIT ?",
         (username, limit),
     ).fetchall())
     rows.reverse()
     return [
         {
-            "role": r[0],
-            "text": r[1],
-            "ai_mode": r[2],
-            "tools_used": [t for t in (r[3] or "").split(",") if t],
-            "is_risk_warning": bool(r[4]),
-            "created_at": r[5],
+            "id": r[0],
+            "role": r[1],
+            "text": r[2],
+            "ai_mode": r[3],
+            "tools_used": [t for t in (r[4] or "").split(",") if t],
+            "is_risk_warning": bool(r[5]),
+            "created_at": r[6],
         }
         for r in rows
     ]
+
+
+def delete_chat_messages(db: Any, username: str, message_ids: list[int]) -> int:
+    """Delete specific chat message IDs belonging strictly to `username`."""
+    ensure_chat_schema(db)
+    clean_ids = [int(x) for x in message_ids if isinstance(x, (int, str)) and str(x).isdigit()]
+    if not clean_ids:
+        return 0
+    placeholders = ",".join("?" for _ in clean_ids)
+    before = db.execute("SELECT COUNT(*) FROM ai_messages WHERE username = ?", (username,)).fetchone()[0]
+    db.execute(
+        f"DELETE FROM ai_messages WHERE username = ? AND id IN ({placeholders})",
+        (username, *clean_ids),
+    )
+    after = db.execute("SELECT COUNT(*) FROM ai_messages WHERE username = ?", (username,)).fetchone()[0]
+    return max(0, int(before) - int(after))
+
+
+def clear_user_chat_history(db: Any, username: str) -> int:
+    """Delete all saved AI chat messages for `username`."""
+    ensure_chat_schema(db)
+    before = db.execute("SELECT COUNT(*) FROM ai_messages WHERE username = ?", (username,)).fetchone()[0]
+    db.execute("DELETE FROM ai_messages WHERE username = ?", (username,))
+    return int(before)
 
 
 # ---------------------------------------------------------------------------

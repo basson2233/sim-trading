@@ -232,6 +232,18 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .comic-page-dots{display:flex;gap:6px}
 .comic-dot{width:9px;height:9px;border-radius:999px;border:0;background:#334155;cursor:pointer;padding:0;transition:all .18s}
 .comic-dot.on{width:22px;background:var(--accent)}
+/* ---- Mid-Playback Stop Voice Button & AI Chat History Modal ---- */
+.btn.stop-voice{background:rgba(234,57,67,.22);border:1px solid var(--down);color:#fecaca;font-weight:700}
+.btn.stop-voice:hover{background:var(--down);color:#fff}
+.history-modal-box{width:min(680px,94vw);max-height:85vh;display:flex;flex-direction:column}
+.hist-list{display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:62vh;padding-right:4px}
+.hist-row{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#0b0f14}
+.hist-row.user{border-color:rgba(59,130,246,.38);background:rgba(59,130,246,.08)}
+.hist-check{padding-top:2px;cursor:pointer}
+.hist-main{flex:1;min-width:0}
+.hist-meta{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-bottom:4px;flex-wrap:wrap}
+.hist-text{font-size:13px;line-height:1.5;color:var(--text);word-break:break-word}
+.hist-del-one{flex-shrink:0}
 
 /* ---- Voice Draft Confirmation Bar (No Auto-Send) ---- */
 .ai-voice-confirm{padding:8px 10px;border-top:1px solid var(--accent);background:rgba(59,130,246,.12);display:flex;flex-direction:column;gap:6px;font-size:12px}

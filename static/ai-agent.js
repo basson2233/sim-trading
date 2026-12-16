@@ -76,6 +76,7 @@
     const inputEls = (opts.inputEls || (opts.inputEl ? [opts.inputEl] : [])).filter(Boolean);
     const micBtnEls = (opts.micBtnEls || []).filter(Boolean);
     const muteBtnEls = (opts.muteBtnEls || []).filter(Boolean);
+    const stopBtnEls = (opts.stopBtnEls || []).filter(Boolean);
     const confirmWrapEls = (opts.confirmWrapEls || []).filter(Boolean);
     const confirmTextEls = (opts.confirmTextEls || []).filter(Boolean);
     const confirmSendEls = (opts.confirmSendEls || []).filter(Boolean);
@@ -95,7 +96,24 @@
     let activeAudioUrl = null;
     let ttsAbort = null;
     let speakSeq = 0;
+    let speakingNow = false;
+    const speakStateListeners = [];
     let mossAvailable = null; // null = check once on first speak or via /api/ai/status
+
+    function setSpeakingNow(active) {
+      const next = !!active;
+      if (speakingNow === next) return;
+      speakingNow = next;
+      stopBtnEls.forEach((btn) => btn.classList.toggle("hidden", !speakingNow));
+      speakStateListeners.forEach((fn) => {
+        try { fn(speakingNow); } catch {}
+      });
+    }
+
+    stopBtnEls.forEach((btn) => {
+      btn.classList.add("hidden");
+      btn.addEventListener("click", () => stopSpeak());
+    });
 
     function isRealisticAvatar() {
       return currentAvatarUrl === "/static/images/advisor/idle.jpg";
@@ -277,8 +295,13 @@
       }
     }
 
+    function clearMessages() {
+      if (chatEl) chatEl.innerHTML = "";
+    }
+
     function stopSpeak() {
       speakSeq += 1;
+      setSpeakingNow(false);
       stopLipSync();
       if (ttsAbort) {
         try { ttsAbort.abort(); } catch {}
@@ -334,10 +357,12 @@
         };
         utt.onend = () => {
           stopLipSync();
+          setSpeakingNow(false);
           if (!listening) setAction("idle");
         };
         utt.onerror = () => {
           stopLipSync();
+          setSpeakingNow(false);
           if (!listening) setAction("idle");
         };
 
@@ -452,6 +477,7 @@
       const list = Array.isArray(beats) ? beats.filter((b) => b && b.text) : [];
       if (!list.length) return false;
       stopSpeak();
+      if (!muted) setSpeakingNow(true);
       const mySeq = speakSeq;
       const speakAction = isWarning ? "warning" : "speaking";
 
@@ -522,7 +548,10 @@
           await new Promise((r) => setTimeout(r, 220));
         }
       }
-      if (mySeq === speakSeq && !listening) setAction("idle");
+      if (mySeq === speakSeq) {
+        setSpeakingNow(false);
+        if (!listening) setAction("idle");
+      }
       return true;
     }
 
@@ -545,6 +574,7 @@
         return;
       }
 
+      setSpeakingNow(true);
       if (mossAvailable === false) {
         speakWebSpeechFallback(clean, speakAction, estDurationMs);
         return;
@@ -591,6 +621,7 @@
           audio.onended = () => {
             if (mySeq !== speakSeq) return;
             stopLipSync();
+            setSpeakingNow(false);
             if (!listening) setAction("idle");
           };
           audio.onerror = () => triggerFallback();
@@ -778,6 +809,9 @@
       applyDynamicScene,
       setThinkingCue,
       playComicBeats,
+      clearMessages,
+      isSpeaking: () => speakingNow,
+      onSpeakingChange: (fn) => { if (typeof fn === "function") speakStateListeners.push(fn); },
     };
   }
 

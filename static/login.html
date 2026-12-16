@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216o">
+<link rel="stylesheet" href="/static/style.css?v=20261216p">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -27,6 +27,7 @@
         </div>
         <div style="display:flex;gap:4px">
           <button type="button" id="authSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換一張</button>
+          <button type="button" id="authStopSpeakBtn" class="btn small stop-voice hidden" title="停止當前語音">⏹️ 停止</button>
           <button type="button" id="authAiMute" class="btn ghost small">🔊 語音開</button>
         </div>
       </div>
@@ -86,7 +87,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216o"></script>
+<script src="/static/ai-agent.js?v=20261216p"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -153,6 +154,7 @@ const aiCtrl = window.createAiAdvisorController({
   inputEl: $("#authAiInput"),
   micBtnEls: [$("#authAiMic")],
   muteBtnEls: [$("#authAiMute")],
+  stopBtnEls: [$("#authStopSpeakBtn")],
   confirmWrapEls: [$("#authVoiceConfirm")],
   confirmTextEls: [$("#authVoiceConfirmText")],
   confirmSendEls: [$("#authVoiceSend")],

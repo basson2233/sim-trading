@@ -714,6 +714,7 @@ function wireAiCompanion() {
     inputEls: [$("#tradeAiInput"), $("#fsAiInput")],
     micBtnEls: [$("#tradeAiMic"), $("#fsMicBtn")],
     muteBtnEls: [$("#tradeAiMute"), $("#fsMuteBtn")],
+    stopBtnEls: [$("#tradeStopSpeakBtn"), $("#fsStopSpeakBtn")],
     confirmWrapEls: [$("#tradeVoiceConfirm"), $("#fsVoiceConfirm")],
     confirmTextEls: [$("#tradeVoiceConfirmText"), $("#fsVoiceConfirmText")],
     confirmSendEls: [$("#tradeVoiceSend"), $("#fsVoiceSend")],
@@ -723,6 +724,18 @@ function wireAiCompanion() {
     onSend: sendTradeAiMessage,
   });
   tradeAiCtrl.appendMessage("assistant", "嗨！我是 Evelyn，今天想先看哪只美股，还是聊聊你的持仓？");
+
+  async function syncSavedAiHistoryToSidebar() {
+    try {
+      const d = await api("/api/me/ai-history?limit=40");
+      const msgs = d.messages || [];
+      tradeAiHistory = msgs.slice(-12).map((m) => ({role: m.role, text: m.text}));
+      tradeAiCtrl.clearMessages();
+      tradeAiCtrl.appendMessage("assistant", "嗨！我是 Evelyn，今天想先看哪只美股，还是聊聊你的持仓？");
+      msgs.forEach((m) => tradeAiCtrl.appendMessage(m.role, m.text, !!m.is_risk_warning));
+    } catch {}
+  }
+  syncSavedAiHistoryToSidebar();
   fetch("/api/ai/status").then((r) => r.json()).then((st) => {
     const el = $("#aiModeStatus");
     if (el && st && st.label) {
@@ -853,39 +866,183 @@ function wireAiCompanion() {
     }
   }
 
+  function closeComicStripModal() {
+    if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
+    $("#comicStripModal").classList.add("hidden");
+  }
+
   if ($("#tradeComicStripBtn")) $("#tradeComicStripBtn").addEventListener("click", openEducationalComicStrip);
   if ($("#fsComicStripBtn")) $("#fsComicStripBtn").addEventListener("click", openEducationalComicStrip);
-  if ($("#comicRegenBtn")) $("#comicRegenBtn").addEventListener("click", openEducationalComicStrip);
-  if ($("#comicCloseBtn")) $("#comicCloseBtn").addEventListener("click", () => $("#comicStripModal").classList.add("hidden"));
+  if ($("#comicRegenBtn")) $("#comicRegenBtn").addEventListener("click", () => {
+    if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
+    openEducationalComicStrip();
+  });
+  if ($("#comicCloseBtn")) $("#comicCloseBtn").addEventListener("click", closeComicStripModal);
   if ($("#comicPrevBtn")) $("#comicPrevBtn").addEventListener("click", () => {
-    if (comicBook.index > 0) renderComicBookPage(comicBook.index - 1, "prev");
+    if (comicBook.index > 0) {
+      if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
+      renderComicBookPage(comicBook.index - 1, "prev");
+    }
   });
   if ($("#comicNextBtn")) $("#comicNextBtn").addEventListener("click", () => {
-    if (comicBook.index + 1 < comicBook.panels.length) renderComicBookPage(comicBook.index + 1, "next");
+    if (comicBook.index + 1 < comicBook.panels.length) {
+      if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
+      renderComicBookPage(comicBook.index + 1, "next");
+    }
   });
   if ($("#comicPageDots")) $("#comicPageDots").addEventListener("click", (e) => {
     const d = e.target.closest("[data-page]");
     if (!d) return;
     const target = Number(d.dataset.page);
     if (!isNaN(target) && target !== comicBook.index) {
+      if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
       renderComicBookPage(target, target > comicBook.index ? "next" : "prev");
     }
   });
-  if ($("#comicReadBtn")) $("#comicReadBtn").addEventListener("click", () => {
-    const p = comicBook.panels[comicBook.index];
-    if (p && tradeAiCtrl) tradeAiCtrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
-  });
+  if ($("#comicReadBtn")) {
+    const readBtn = $("#comicReadBtn");
+    tradeAiCtrl.onSpeakingChange((speaking) => {
+      readBtn.textContent = speaking ? "⏹️ 停止朗讀" : "🔊 朗讀本頁";
+      readBtn.classList.toggle("stop-voice", speaking);
+      readBtn.classList.toggle("ghost", !speaking);
+    });
+    readBtn.addEventListener("click", () => {
+      if (!tradeAiCtrl) return;
+      if (tradeAiCtrl.isSpeaking()) {
+        tradeAiCtrl.stopSpeak();
+        return;
+      }
+      const p = comicBook.panels[comicBook.index];
+      if (p) tradeAiCtrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
+    });
+  }
   document.addEventListener("keydown", (e) => {
     const modal = $("#comicStripModal");
     if (!modal || modal.classList.contains("hidden")) return;
     if (e.key === "ArrowRight" && comicBook.index + 1 < comicBook.panels.length) {
+      if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
       renderComicBookPage(comicBook.index + 1, "next");
     } else if (e.key === "ArrowLeft" && comicBook.index > 0) {
+      if (tradeAiCtrl) tradeAiCtrl.stopSpeak();
       renderComicBookPage(comicBook.index - 1, "prev");
     } else if (e.key === "Escape") {
-      modal.classList.add("hidden");
+      closeComicStripModal();
     }
   });
+
+  // ---- AI Conversation History Viewer & Selective Deletion Modal ----
+  let loadedHistoryRows = [];
+  const selectedHistIds = new Set();
+
+  function updateHistSelBtn() {
+    const btn = $("#histDeleteSelBtn");
+    if (!btn) return;
+    btn.disabled = selectedHistIds.size === 0;
+    btn.textContent = `🗑️ 刪除所選 (${selectedHistIds.size})`;
+  }
+
+  function fmtHistTime(iso) {
+    if (!iso) return "";
+    try {
+      const dt = new Date(iso);
+      if (isNaN(dt.getTime())) return iso;
+      return dt.toLocaleString("zh-HK", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+    } catch { return iso; }
+  }
+
+  function renderAiHistoryList() {
+    const listEl = $("#aiHistoryList");
+    if (!listEl) return;
+    updateHistSelBtn();
+    if (!loadedHistoryRows.length) {
+      listEl.innerHTML = `<div class="muted" style="text-align:center;padding:36px 12px">暫無歷史對話記錄</div>`;
+      return;
+    }
+    listEl.innerHTML = loadedHistoryRows.map((m) => {
+      const isUser = m.role === "user";
+      const checked = selectedHistIds.has(m.id) ? "checked" : "";
+      const who = isUser ? "👤 你" : "🎨 Evelyn";
+      const tools = (m.tools_used && m.tools_used.length) ? ` · 工具: ${esc(m.tools_used.join(", "))}` : "";
+      return (
+        `<div class="hist-row ${isUser ? "user" : "assistant"}" data-hid="${m.id}">` +
+          `<label class="hist-check"><input type="checkbox" data-hcheck="${m.id}" ${checked}></label>` +
+          `<div class="hist-main">` +
+            `<div class="hist-meta"><b>${who}</b><span class="muted">${esc(fmtHistTime(m.created_at))}${tools}</span></div>` +
+            `<div class="hist-text">${esc(m.text || "")}</div>` +
+          `</div>` +
+          `<button type="button" class="btn ghost small hist-del-one" data-hdel="${m.id}" title="刪除此條">刪除</button>` +
+        `</div>`
+      );
+    }).join("");
+  }
+
+  async function openAiHistoryModal() {
+    const modal = $("#aiHistoryModal");
+    const listEl = $("#aiHistoryList");
+    if (!modal || !listEl) return;
+    modal.classList.remove("hidden");
+    selectedHistIds.clear();
+    updateHistSelBtn();
+    listEl.innerHTML = `<div class="muted" style="text-align:center;padding:32px">載入對話記錄中…</div>`;
+    try {
+      const d = await api("/api/me/ai-history?limit=150");
+      loadedHistoryRows = d.messages || [];
+      renderAiHistoryList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="msg err" style="padding:16px">❌ ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function deleteHistoryIds(ids) {
+    if (!ids.length) return;
+    await api("/api/me/ai-history/delete", {method: "POST", body: {ids}});
+    const rm = new Set(ids);
+    loadedHistoryRows = loadedHistoryRows.filter((m) => !rm.has(m.id));
+    ids.forEach((id) => selectedHistIds.delete(id));
+    renderAiHistoryList();
+    await syncSavedAiHistoryToSidebar();
+  }
+
+  if ($("#tradeHistoryBtn")) $("#tradeHistoryBtn").addEventListener("click", openAiHistoryModal);
+  if ($("#fsHistoryBtn")) $("#fsHistoryBtn").addEventListener("click", openAiHistoryModal);
+  if ($("#histCloseBtn")) $("#histCloseBtn").addEventListener("click", () => $("#aiHistoryModal").classList.add("hidden"));
+  if ($("#aiHistoryList")) {
+    $("#aiHistoryList").addEventListener("change", (e) => {
+      const cb = e.target.closest("[data-hcheck]");
+      if (!cb) return;
+      const id = Number(cb.dataset.hcheck);
+      if (cb.checked) selectedHistIds.add(id);
+      else selectedHistIds.delete(id);
+      updateHistSelBtn();
+    });
+    $("#aiHistoryList").addEventListener("click", async (e) => {
+      const delBtn = e.target.closest("[data-hdel]");
+      if (!delBtn) return;
+      delBtn.disabled = true;
+      try { await deleteHistoryIds([Number(delBtn.dataset.hdel)]); } catch {}
+    });
+  }
+  if ($("#histDeleteSelBtn")) {
+    $("#histDeleteSelBtn").addEventListener("click", async () => {
+      const ids = Array.from(selectedHistIds);
+      if (!ids.length) return;
+      $("#histDeleteSelBtn").disabled = true;
+      try { await deleteHistoryIds(ids); } catch {}
+    });
+  }
+  if ($("#histClearAllBtn")) {
+    $("#histClearAllBtn").addEventListener("click", async () => {
+      if (!loadedHistoryRows.length) return;
+      if (!confirm("確定要清空全部 AI 對話記錄嗎？")) return;
+      try {
+        await api("/api/me/ai-history", {method: "DELETE"});
+        loadedHistoryRows = [];
+        selectedHistIds.clear();
+        renderAiHistoryList();
+        await syncSavedAiHistoryToSidebar();
+      } catch {}
+    });
+  }
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";

@@ -248,11 +248,62 @@ def test_mcp_rpc_and_guest_order_boundary(feed):
     swap = guest.post("/api/ai/register-assist", json={"message": "幫我換一張漫畫風格的圖"}).json()
     assert swap.get("avatar_url") and "shinkai_base.png" in swap["avatar_url"]
 
-    # 6. Dynamic scene + 4-panel educational comic strip
+    # 6. Dynamic scene + multi-page educational comic strip
     sc = guest.post("/api/ai/scene/generate", json={"scene_prompt": "holding tablet in trading room", "gender": "male"}).json()
     assert sc["ok"] is True and sc["image_url"]
     strip = authed.post("/api/ai/comic-strip", json={"gender": "female"}).json()
-    assert strip["ok"] is True and len(strip["panels"]) == 4
+    assert strip["ok"] is True and 3 <= len(strip["panels"]) <= 8
+
+
+def test_ai_history_list_selective_delete_and_clear(feed):
+    """Verify users can list, selectively delete, and clear their own AI chat history without touching others."""
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    u1 = TestClient(app, follow_redirects=False)
+    u2 = TestClient(app, follow_redirects=False)
+
+    assert u1.get("/api/me/ai-history").status_code == 401
+
+    assert u1.post(
+        "/api/auth/register",
+        json={"email": "hist1@example.com", "password": "correct-horse-1", "password_confirm": "correct-horse-1"},
+    ).status_code == 200
+    assert u2.post(
+        "/api/auth/register",
+        json={"email": "hist2@example.com", "password": "correct-horse-1", "password_confirm": "correct-horse-1"},
+    ).status_code == 200
+
+    u1.post("/api/ai/chat", json={"message": "查看 AAPL 報價"})
+    u1.post("/api/ai/chat", json={"message": "買入 3 股 NVDA"})
+    u2.post("/api/ai/chat", json={"message": "查看 MSFT 報價"})
+
+    h1 = u1.get("/api/me/ai-history").json()["messages"]
+    h2 = u2.get("/api/me/ai-history").json()["messages"]
+    assert len(h1) == 4
+    assert len(h2) == 2
+
+    # User 2 must not be able to delete User 1's message IDs
+    cross_del = u2.post("/api/me/ai-history/delete", json={"ids": [h1[0]["id"], h1[1]["id"]]}).json()
+    assert cross_del["ok"] is True and cross_del["deleted"] == 0
+    assert len(u1.get("/api/me/ai-history").json()["messages"]) == 4
+
+    # User 1 selectively deletes their first user+assistant exchange
+    del_res = u1.post("/api/me/ai-history/delete", json={"ids": [h1[0]["id"], h1[1]["id"]]}).json()
+    assert del_res["ok"] is True and del_res["deleted"] == 2
+    rem1 = u1.get("/api/me/ai-history").json()["messages"]
+    assert len(rem1) == 2
+    assert all("AAPL" not in m["text"] for m in rem1)
+
+    # Deleted messages also disappear from /api/me/story-context
+    story1 = u1.get("/api/me/story-context").json()
+    assert len(story1["recent_conversations"]) == 2
+    assert all("AAPL" not in m["text"] for m in story1["recent_conversations"])
+
+    # Clear all remaining messages for User 1; User 2 remains untouched
+    clr = u1.delete("/api/me/ai-history").json()
+    assert clr["ok"] is True and clr["deleted"] == 2
+    assert u1.get("/api/me/ai-history").json()["messages"] == []
+    assert len(u2.get("/api/me/ai-history").json()["messages"]) == 2
+
 
 
 

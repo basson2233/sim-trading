@@ -33,6 +33,8 @@ from .ai_agent import (
 )
 from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .cloud_store import (
+    clear_user_chat_history,
+    delete_chat_messages,
     download_sqlite_from_gcs,
     ensure_chat_schema,
     get_recent_chat_history,
@@ -664,6 +666,30 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
                 mirror_trade_to_firestore(user["username"], recent[0])
         schedule_gcs_sync(db_path)
         return res
+
+    class DeleteHistoryIn(BaseModel):
+        ids: list[int]
+
+    @app.get("/api/me/ai-history")
+    def my_ai_history(limit: int = Query(100, ge=1, le=300), user=Depends(current_user)):
+        """List the logged-in user's persisted AI conversation history."""
+        return {"messages": get_recent_chat_history(engine.db, user["username"], limit=limit)}
+
+    @app.post("/api/me/ai-history/delete")
+    def delete_my_ai_history(body: DeleteHistoryIn, user=Depends(current_user)):
+        """Delete selected AI chat messages belonging to the logged-in user."""
+        deleted = delete_chat_messages(engine.db, user["username"], body.ids)
+        if deleted:
+            schedule_gcs_sync(db_path)
+        return {"ok": True, "deleted": deleted}
+
+    @app.delete("/api/me/ai-history")
+    def clear_my_ai_history(user=Depends(current_user)):
+        """Clear all persisted AI chat history for the logged-in user."""
+        deleted = clear_user_chat_history(engine.db, user["username"])
+        if deleted:
+            schedule_gcs_sync(db_path)
+        return {"ok": True, "deleted": deleted}
 
     @app.get("/api/me/story-context")
     def my_story_context(limit: int = Query(15, ge=1, le=50), user=Depends(current_user)):

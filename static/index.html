@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216o">
+<link rel="stylesheet" href="/static/style.css?v=20261216p">
 </head>
 <body>
 <header class="topbar">
@@ -163,9 +163,11 @@
       <div class="ai-head-sub" id="aiModeStatus">檢查 AI 連接狀態中…</div>
     </div>
     <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+      <button type="button" id="tradeHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成多頁財商教育漫畫">📖 投資漫畫</button>
       <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
       <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
+      <button type="button" id="tradeStopSpeakBtn" class="btn small stop-voice hidden" title="立即停止當前播放中的語音">⏹️ 停止</button>
       <button type="button" id="tradeAiMute" class="btn ghost small">🔊 語音開</button>
     </div>
   </div>
@@ -207,8 +209,10 @@
     </div>
     <div class="ai-fs-hud-group">
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
+      <button type="button" id="fsHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成投資教育漫畫">📖 投資漫畫</button>
       <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
+      <button type="button" id="fsStopSpeakBtn" class="btn small stop-voice hidden" title="立即停止當前播放中的語音">⏹️ 停止語音</button>
       <button type="button" id="fsMuteBtn" class="btn ghost small">🔊 語音開</button>
       <button type="button" id="fsExitBtn" class="btn small">✕ 退出全屏 (Esc)</button>
     </div>
@@ -277,6 +281,23 @@
         <button type="button" id="comicNextBtn" class="btn primary">下一頁 ▶</button>
       </div>
     </div>
+  </div>
+</div>
+
+<div id="aiHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="AI 歷史對話記錄">
+  <div class="modal-box history-modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0">🗂️ 我的 AI 歷史對話記錄</h2>
+        <div class="muted" style="font-size:12px;margin-top:4px">可勾選刪除不想保留的對話（刪除後不會再進入 AI 記憶與投資漫畫）</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="histDeleteSelBtn" class="btn ghost small" disabled>🗑️ 刪除所選 (0)</button>
+        <button type="button" id="histClearAllBtn" class="btn ghost small">清空全部</button>
+        <button type="button" id="histCloseBtn" class="btn small">✕ 關閉</button>
+      </div>
+    </div>
+    <div id="aiHistoryList" class="hist-list"></div>
   </div>
 </div>
 
@@ -359,8 +380,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216o"></script>
-<script src="/static/app.js?v=20261216o"></script>
+<script src="/static/ai-agent.js?v=20261216p"></script>
+<script src="/static/app.js?v=20261216p"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>
