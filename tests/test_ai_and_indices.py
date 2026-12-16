@@ -242,10 +242,9 @@ def test_mcp_rpc_and_guest_order_boundary(feed):
     assert len(story["recent_conversations"]) >= 2
     assert any("AAPL" in m["text"] for m in story["recent_conversations"])
 
-    # 5. Real-time comic avatar generation & AI swap command
-    av = guest.post("/api/ai/avatar/generate", json={"style_prompt": "陽光男顧問"}).json()
-    assert av["ok"] is True
-    assert "comic_male.jpg" in av["avatar_url"]
+    # 5. Real-time comic avatar generation (female-only) & AI swap command
+    av = guest.post("/api/ai/avatar/generate", json={"style_prompt": "清新風格"}).json()
+    assert av["ok"] is True and av["gender"] == "female"
     swap = guest.post("/api/ai/register-assist", json={"message": "幫我換一張港漫風格的圖"}).json()
     assert swap.get("avatar_url") and "comic_hk.jpg" in swap["avatar_url"]
 

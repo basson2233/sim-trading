@@ -25,28 +25,21 @@ log = logging.getLogger("sim-trading")
 ROOT = Path(__file__).resolve().parent.parent
 ADVISOR_DIR = ROOT / "static" / "images" / "advisor"
 
-# Built-in 16:9 comic/manga presets (instant fallback + style cycling)
+# Built-in 16:9 female comic/manga presets (instant fallback only when live API unavailable)
 COMIC_PRESETS = [
     {
         "id": "comic_default",
         "url": "/static/images/advisor/comic_default.jpg",
-        "label": "日系視覺小說・維港女顧問",
+        "label": "新海誠風・維港女顧問",
         "gender": "female",
         "keywords": ("女", "默認", "預設", "日系", "清新", "溫柔", "evelyn", "anime"),
     },
     {
         "id": "comic_hk",
         "url": "/static/images/advisor/comic_hk.jpg",
-        "label": "活力港漫・馬尾理財導師",
+        "label": "活力港漫・馬尾女導師",
         "gender": "female",
         "keywords": ("港漫", "熱血", "馬尾", "少年", "活力", "漫畫", "comic", "manhua"),
-    },
-    {
-        "id": "comic_male",
-        "url": "/static/images/advisor/comic_male.jpg",
-        "label": "日系動漫・陽光男顧問",
-        "gender": "male",
-        "keywords": ("男", "帥哥", "小哥哥", "男生", "西裝男", "male", "boy", "guy"),
     },
 ]
 
@@ -71,12 +64,8 @@ def get_cached_avatar(token: str) -> tuple[bytes, str] | None:
 
 
 def detect_gender(text: str, default: str = "female") -> str:
-    low = (text or "").lower()
-    if any(k in low for k in ("男", "帥哥", "帅哥", "小哥哥", "男生", "西裝男", "male", "boy", "man", "guy")):
-        return "male"
-    if any(k in low for k in ("女", "美女", "小姐姐", "女生", "馬尾", "马尾", "female", "girl", "woman")):
-        return "female"
-    return default
+    """Always generate female advisor characters."""
+    return "female"
 
 
 def _pick_preset(style_prompt: str, exclude_url: str = "", gender_hint: str = "") -> dict[str, Any]:
@@ -98,11 +87,7 @@ def _pick_preset(style_prompt: str, exclude_url: str = "", gender_hint: str = ""
 
 def _build_comic_prompt(style_prompt: str, gender: str = "female") -> str:
     base = (style_prompt or "").strip()
-    char_desc = (
-        "handsome energetic young Hong Kong male financial expert mentor in smart tailored navy suit"
-        if gender == "male"
-        else "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
-    )
+    char_desc = "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
     if not base:
         base = f"{char_desc}, smiling warmly across a sunlit Hong Kong desk overlooking Victoria Harbour and radiant clouds"
     else:
@@ -115,11 +100,7 @@ def _build_comic_prompt(style_prompt: str, gender: str = "female") -> str:
 
 
 def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -> str:
-    mentor_desc = (
-        "charismatic young male financial expert professor in tailored suit"
-        if gender == "male"
-        else "warm energetic young female financial expert mentor in smart navy blazer"
-    )
+    mentor_desc = "warm energetic young female financial expert mentor in smart navy blazer"
     return (
         f"Makoto Shinkai anime film art style, Your Name and Weathering With You aesthetic, "
         f"sunlit Hong Kong university classroom with towering golden-hour clouds outside large windows, "
@@ -129,14 +110,16 @@ def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -
     )
 
 
-def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int = 576, timeout: int = 15) -> tuple[bytes, str] | None:
-    """Real-time <2s Makoto Shinkai comic generation via SiliconFlow FLUX.1-schnell."""
+def _try_live_image_gen(prompt: str, seed: int, width: int = 896, height: int = 512, timeout: int = 15) -> tuple[bytes, str] | None:
+    """Real-time ~3s Makoto Shinkai comic generation via SiliconFlow Tongyi-MAI/Z-Image-Turbo."""
     if os.environ.get("DISABLE_LIVE_IMAGE_GEN", "0") == "1":
         return None
     sf_key = (os.environ.get("SILICONFLOW_API_KEY") or "").strip()
     if sf_key:
         base_url = (os.environ.get("SILICONFLOW_BASE_URL") or "https://api.siliconflow.cn").strip().rstrip("/")
-        model = (os.environ.get("SILICONFLOW_IMAGE_MODEL") or "black-forest-labs/FLUX.1-schnell").strip()
+        model = (os.environ.get("SILICONFLOW_IMAGE_MODEL") or "Tongyi-MAI/Z-Image-Turbo").strip()
+        if model == "black-forest-labs/FLUX.1-schnell":
+            model = "Tongyi-MAI/Z-Image-Turbo"
         try:
             r = requests.post(
                 f"{base_url}/v1/images/generations",
@@ -164,35 +147,32 @@ def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int =
 
 
 def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "") -> dict[str, Any]:
-    """Generate a real-time 16:9 comic advisor image (with instant curated manga preset fallback)."""
+    """Generate a real-time 16:9 female Makoto Shinkai comic advisor image."""
     seed = secrets.randbelow(999_999) + 1
-    gender = detect_gender(style_prompt, default="female")
-    # If user just clicked "换一张" with empty prompt, occasionally vary gender too
-    if not (style_prompt or "").strip() and secrets.randbelow(3) == 0:
-        gender = "male"
+    gender = "female"
     full_prompt = _build_comic_prompt(style_prompt, gender=gender)
     live = _try_live_image_gen(full_prompt, seed)
     if live:
         img_bytes, ctype = live
         token = f"c{secrets.token_hex(8)}"
-        label = (style_prompt or ("陽光男顧問漫畫風" if gender == "male" else "維港女顧問漫畫風")).strip()[:28]
+        label = (style_prompt or "新海誠風・維港女顧問").strip()[:28]
         _cache_put(token, img_bytes, ctype, label)
         return {
             "ok": True,
             "avatar_url": f"/api/ai/avatar-image/{token}",
             "source": "live-ai",
             "style_label": f"即時漫畫・{label}",
-            "gender": gender,
+            "gender": "female",
             "seed": seed,
         }
 
-    preset = _pick_preset(style_prompt, exclude_url=exclude_url, gender_hint=gender if style_prompt else "")
+    preset = _pick_preset(style_prompt, exclude_url=exclude_url, gender_hint="female")
     return {
         "ok": True,
         "avatar_url": preset["url"],
         "source": "preset-comic",
         "style_label": preset["label"],
-        "gender": preset["gender"],
+        "gender": "female",
         "seed": seed,
     }
 

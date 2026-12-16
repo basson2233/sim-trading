@@ -142,7 +142,7 @@ def get_moss_config() -> dict:
     }
 
 
-GOOGLE_TTS_VOICE = ("cmn-TW", "cmn-TW-Wavenet-A")
+GOOGLE_TTS_VOICE = ("yue-HK", "yue-HK-Standard-A")
 
 
 def is_google_tts_enabled() -> bool:
@@ -150,7 +150,7 @@ def is_google_tts_enabled() -> bool:
 
 
 def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
-    """Synthesize natural speech via Google Cloud TTS using one consistent young female WaveNet voice."""
+    """Synthesize authentic Hong Kong Cantonese young female speech via Google Cloud TTS (yue-HK-Standard-A)."""
     if not is_google_tts_enabled():
         return None
     clean = (text or "").strip()[:300]
@@ -163,7 +163,7 @@ def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str
     payload = {
         "input": {"text": clean},
         "voice": {"languageCode": lang_code, "name": voice_name},
-        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.06, "pitch": 1.2},
+        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.04, "pitch": 1.0},
     }
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     quota_proj = (os.environ.get("FIRESTORE_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "").strip()
@@ -224,13 +224,13 @@ def synthesize_siliconflow_moss_tts(text: str) -> tuple[bytes, str] | None:
 
 
 def synthesize_moss_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
-    """Synthesize speech: SiliconFlow OpenMOSS (fnlp/MOSS-TTSD-v0.5) -> Google Cloud TTS -> legacy MOSS."""
+    """Synthesize speech: Hong Kong Cantonese Google Cloud TTS -> SiliconFlow MOSS -> legacy MOSS."""
+    g_res = synthesize_google_tts(text, gender="female")
+    if g_res is not None:
+        return g_res
     sf_res = synthesize_siliconflow_moss_tts(text)
     if sf_res is not None:
         return sf_res
-    g_res = synthesize_google_tts(text, gender=gender)
-    if g_res is not None:
-        return g_res
     cfg = get_moss_config()
     if not cfg["enabled"]:
         return None
@@ -285,16 +285,16 @@ def get_ai_status() -> dict:
         model = "local-fallback"
         llm_label = "本地指令引擎"
 
-    sf_tts = bool((os.environ.get("SILICONFLOW_API_KEY") or "").strip()) and (os.environ.get("SILICONFLOW_TTS_ENABLED", "1").strip() != "0")
     g_tts = is_google_tts_enabled()
-    if sf_tts:
+    sf_tts = bool((os.environ.get("SILICONFLOW_API_KEY") or "").strip()) and (os.environ.get("SILICONFLOW_TTS_ENABLED", "1").strip() != "0")
+    if g_tts:
+        tts_connected = True
+        tts_model = "yue-HK-Standard-A"
+        tts_label = "Google 粵語女聲 (yue-HK)"
+    elif sf_tts:
         tts_connected = True
         tts_model = os.environ.get("SILICONFLOW_TTS_MODEL") or "fnlp/MOSS-TTSD-v0.5"
         tts_label = "SiliconFlow MOSS-TTSD"
-    elif g_tts:
-        tts_connected = True
-        tts_model = "google-wavenet"
-        tts_label = "Google TTS (WaveNet)"
     elif moss["enabled"]:
         tts_connected = True
         tts_model = moss["model"]
