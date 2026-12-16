@@ -1759,33 +1759,31 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                             "role": "system",
                             "content": (
                                 "你是新海诚动画风格的金融科技课程漫画编剧。全程使用标准普通话（简体中文，不要粤语）。"
-                                "主题固定为「理财专家老师与大学生在阳光大学教室里上课互动」，"
-                                "根据用户真实的交易记录、持仓结构、盈亏与 AI 对话内容，创作一部 4 格投资诊断教育漫画脚本：\n"
-                                "- 第1格：大学生在课堂上展示自己刚做的交易/持仓并提问\n"
-                                "- 第2格：理财专家一针见血诊断用户现在投资的具体问题（例如单股过集中、追高、没分散、空仓等）\n"
-                                "- 第3格：专家在黑板/投影幕上给出具体可执行的改进建议（具体比例、ETF搭配或风控纪律）\n"
-                                "- 第4格：黄昏课堂中大学生顿悟并准备改进下一步操作\n"
+                                "主题固定为「年轻女理财专家老师与大学生在阳光大学教室里上课互动」，"
+                                "请根据用户真实的交易记录、持仓结构、盈亏与 AI 对话内容的复杂程度，**由你自主决定最合适的总页数（3~8 页）**：\n"
+                                "- 如果交易简单或空仓，安排 3~4 页精炼故事；\n"
+                                "- 如果持仓丰富、有多笔买卖或明显风险问题，安排 5~7 页深入拆解（提问→展示问题→逐项剖析→黑板配比方案→实战举例→黄昏顿悟）！\n"
                                 "严格输出纯 JSON（不要 Markdown 代码块）："
                                 '{"title":"漫画标题","lesson":"一句核心问题与改进总结",'
-                                '"panels":[{"title":"第1格标题","caption":"旁白(20~40字，点出用户真实股票/问题)","dialogue":"课堂人物普通话台词(15~28字)","visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
+                                '"panels":[{"title":"第1页标题","caption":"旁白(18~38字，点出用户真实股票/问题)","dialogue":"课堂人物普通话台词(12~26字)","visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
                             ),
                         },
                         {"role": "user", "content": prompt_data},
                     ],
-                    "temperature": 0.6,
-                    "max_tokens": 950,
+                    "temperature": 0.65,
+                    "max_tokens": 1600,
                 },
-                timeout=20,
+                timeout=22,
             )
             if resp.status_code == 200:
                 raw = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
                 m = re.search(r"\{[\s\S]*\}", raw)
                 if m:
                     parsed = json.loads(m.group(0))
-                    if isinstance(parsed.get("panels"), list) and len(parsed["panels"]) >= 4:
+                    if isinstance(parsed.get("panels"), list) and len(parsed["panels"]) >= 3:
                         title = str(parsed.get("title") or title)
                         lesson = str(parsed.get("lesson") or lesson)
-                        panels = parsed["panels"][:4]
+                        panels = parsed["panels"][:8]
         except Exception as exc:
             log.warning("Comic script generation fallback: %s", exc)
 

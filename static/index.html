@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216n">
+<link rel="stylesheet" href="/static/style.css?v=20261216o">
 </head>
 <body>
 <header class="topbar">
@@ -163,7 +163,7 @@
       <div class="ai-head-sub" id="aiModeStatus">檢查 AI 連接狀態中…</div>
     </div>
     <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
-      <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成四格財商教育漫畫">📖 四格漫畫</button>
+      <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成多頁財商教育漫畫">📖 投資漫畫</button>
       <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
       <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
       <button type="button" id="tradeAiMute" class="btn ghost small">🔊 語音開</button>
@@ -207,7 +207,7 @@
     </div>
     <div class="ai-fs-hud-group">
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
-      <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成四格投資教育漫畫">📖 四格漫畫</button>
+      <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成投資教育漫畫">📖 投資漫畫</button>
       <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
       <button type="button" id="fsMuteBtn" class="btn ghost small">🔊 語音開</button>
       <button type="button" id="fsExitBtn" class="btn small">✕ 退出全屏 (Esc)</button>
@@ -237,7 +237,7 @@
         <span>Evelyn · 香港私人理財顧問</span>
         <span class="muted" style="font-weight:400">支援鍵盤輸入 / 語音雙模式 · 按 Esc 退出</span>
       </div>
-      <div id="fsSubtitle" class="ai-fs-subtitle">歡迎回到 VIP 專櫃！您可以直接在下方輸入文字指令，或點擊語音按鈕告訴我想買賣的美股。</div>
+      <div id="fsSubtitle" class="ai-fs-subtitle">嗨！我是 Evelyn，今天想先看哪只美股，还是聊聊你的持仓？</div>
     </div>
 
     <div class="ai-fs-controls">
@@ -251,19 +251,32 @@
   </div>
 </div>
 
-<div id="comicStripModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="投資教育四格漫畫">
+<div id="comicStripModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="投資教育漫畫書">
   <div class="modal-box comic-modal-box">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px">
       <div>
-        <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰四格漫畫</h2>
-        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">根據你的真實交易與 AI 對話量身打造</div>
+        <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰課堂漫畫</h2>
+        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 根據你的真實交易與對話自動決定頁數並繪製</div>
       </div>
       <div style="display:flex;gap:8px">
         <button type="button" id="comicRegenBtn" class="btn ghost small">🔄 重新繪製</button>
         <button type="button" id="comicCloseBtn" class="btn small">✕ 關閉</button>
       </div>
     </div>
-    <div id="comicStripBody" class="comic-grid"></div>
+    <div id="comicBookStage" class="comic-book-stage">
+      <div id="comicStripBody" class="comic-page-card"></div>
+    </div>
+    <div id="comicNavBar" class="comic-nav-bar hidden">
+      <button type="button" id="comicPrevBtn" class="btn ghost">◀ 上一頁</button>
+      <div class="comic-nav-mid">
+        <span id="comicPageCounter" class="comic-page-counter">第 1 / 4 頁</span>
+        <div id="comicPageDots" class="comic-page-dots"></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button type="button" id="comicReadBtn" class="btn ghost small">🔊 朗讀本頁</button>
+        <button type="button" id="comicNextBtn" class="btn primary">下一頁 ▶</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -346,8 +359,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216n"></script>
-<script src="/static/app.js?v=20261216n"></script>
+<script src="/static/ai-agent.js?v=20261216o"></script>
+<script src="/static/app.js?v=20261216o"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>

@@ -212,16 +212,26 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .comic-card-title{font-weight:700;color:#7dd3fc;font-size:11px}
 .comic-card-val{font-weight:700;color:#fff;font-size:12px;margin-top:2px}
 .ai-fs-bg .comic-tablet-card{left:24px;right:auto;bottom:210px;font-size:13px;padding:9px 14px}
-/* ---- 4-Panel Educational Comic Strip Modal ---- */
-.comic-modal-box{width:min(940px,95vw);max-height:90vh;overflow-y:auto}
-.comic-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-@media(max-width:720px){.comic-grid{grid-template-columns:1fr}}
-.comic-panel{background:#0b0f14;border:2.5px solid #e2e8f0;border-radius:10px;overflow:hidden;display:flex;flex-direction:column;box-shadow:4px 4px 0 rgba(0,0,0,.6)}
-.comic-panel-img-wrap{position:relative;aspect-ratio:16/9;background:#111827;overflow:hidden}
-.comic-panel-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
-.comic-panel-num{position:absolute;top:8px;left:8px;background:#facc15;color:#0f172a;font-weight:800;font-size:11px;padding:3px 8px;border:2px solid #0f172a;border-radius:6px}
-.comic-panel-speech{position:absolute;right:8px;bottom:8px;max-width:74%;background:#fff;color:#0f172a;border:2px solid #0f172a;border-radius:12px 12px 2px 12px;padding:5px 9px;font-size:11px;font-weight:700;line-height:1.35;box-shadow:2px 2px 0 rgba(15,23,42,.8)}
-.comic-panel-cap{padding:8px 10px;font-size:12px;line-height:1.45;color:#e2e8f0;background:#111827;border-top:2px solid #334155}
+/* ---- 3D Page-Turning Manga Book Reader Modal ---- */
+.comic-modal-box{width:min(860px,95vw);max-height:92vh;overflow-y:auto}
+.comic-book-stage{perspective:1500px;overflow:hidden;padding:4px 2px}
+.comic-page-card{background:#0b0f14;border:3px solid #e2e8f0;border-radius:12px;overflow:hidden;box-shadow:6px 6px 0 rgba(0,0,0,.65);transform-origin:left center;backface-visibility:hidden}
+@keyframes comicFlipNext{0%{transform:rotateY(-78deg) scale(.96);opacity:.25;filter:brightness(.7)}55%{transform:rotateY(6deg) scale(1.01);opacity:1}100%{transform:rotateY(0) scale(1);opacity:1;filter:brightness(1)}}
+@keyframes comicFlipPrev{0%{transform:rotateY(78deg) scale(.96);opacity:.25;filter:brightness(.7)}55%{transform:rotateY(-6deg) scale(1.01);opacity:1}100%{transform:rotateY(0) scale(1);opacity:1;filter:brightness(1)}}
+.comic-page-card.flip-next{transform-origin:left center;animation:comicFlipNext .52s cubic-bezier(.22,.61,.36,1)}
+.comic-page-card.flip-prev{transform-origin:right center;animation:comicFlipPrev .52s cubic-bezier(.22,.61,.36,1)}
+.comic-book-img-wrap{position:relative;aspect-ratio:16/9;background:#111827;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.comic-book-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.comic-page-loading{color:#94a3b8;font-size:14px;text-align:center;padding:36px 16px}
+.comic-panel-num{position:absolute;top:12px;left:12px;background:#facc15;color:#0f172a;font-weight:800;font-size:13px;padding:4px 11px;border:2.5px solid #0f172a;border-radius:8px;box-shadow:2px 2px 0 rgba(15,23,42,.8)}
+.comic-book-speech{position:absolute;right:16px;bottom:16px;max-width:66%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px 16px 4px 16px;padding:9px 14px;font-size:15px;font-weight:800;line-height:1.45;box-shadow:4px 4px 0 rgba(15,23,42,.88)}
+.comic-book-cap{padding:12px 16px;font-size:14px;line-height:1.55;color:#f1f5f9;background:#111827;border-top:2.5px solid #334155}
+.comic-nav-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;flex-wrap:wrap}
+.comic-nav-mid{display:flex;flex-direction:column;align-items:center;gap:6px}
+.comic-page-counter{font-size:13px;font-weight:700;color:#e2e8f0}
+.comic-page-dots{display:flex;gap:6px}
+.comic-dot{width:9px;height:9px;border-radius:999px;border:0;background:#334155;cursor:pointer;padding:0;transition:all .18s}
+.comic-dot.on{width:22px;background:var(--accent)}
 
 /* ---- Voice Draft Confirmation Bar (No Auto-Send) ---- */
 .ai-voice-confirm{padding:8px 10px;border-top:1px solid var(--accent);background:rgba(59,130,246,.12);display:flex;flex-direction:column;gap:6px;font-size:12px}

@@ -31,7 +31,7 @@ from .ai_agent import (
     handle_register_assist,
     synthesize_moss_tts,
 )
-from .comic_avatar import generate_comic_avatar, generate_comic_scene, get_cached_avatar
+from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .cloud_store import (
     download_sqlite_from_gcs,
     ensure_chat_schema,
@@ -615,11 +615,20 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             exclude_url=body.exclude_url or "",
         )
 
+    class ComicPageIn(BaseModel):
+        visual_prompt: str
+        page_num: Optional[int] = 1
+
     @app.post("/api/ai/comic-strip")
     def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
-        """Generate a 4-panel FinTech educational comic strip from the user's real trades and chat history."""
+        """Generate an AI-decided multi-page (3-8 pages) FinTech educational comic book from real trades & chats."""
         story = guard(build_user_story_context, engine, user["username"], 15)
-        return generate_educational_comic_strip(story, gender=body.gender or "female")
+        return generate_educational_comic_strip(story, gender="female")
+
+    @app.post("/api/ai/comic-page")
+    def ai_comic_page(body: ComicPageIn, user=Depends(current_user)):
+        """Render a single educational comic book page on demand (for instant page-turning)."""
+        return generate_classroom_comic_page(body.visual_prompt, page_num=int(body.page_num or 1))
 
     @app.get("/api/ai/avatar-image/{token}")
     def ai_avatar_image(token: str):

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216l">
+<link rel="stylesheet" href="/static/style.css?v=20261216o">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -86,7 +86,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216l"></script>
+<script src="/static/ai-agent.js?v=20261216o"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -162,7 +162,7 @@ const aiCtrl = window.createAiAdvisorController({
   onSend: sendAiRegQuery,
 });
 
-aiCtrl.appendMessage("assistant", "嗨！歡迎來到私人理財專櫃，我是 Evelyn。您可以在右側輸入用戶名和密碼，也可以按麥克風語音說話，確認後再發送給我幫您填表！");
+aiCtrl.appendMessage("assistant", "嗨！我是 Evelyn，想先看看美股行情，还是我帮你填开户表？");
 
 let regAiHistory = [];
 
@@ -257,7 +257,7 @@ function setAiMode(open) {
       regAvatarBootstrapped = true;
       generateNewRegComicAvatar("");
     }
-    aiCtrl.speak("嗨，歡迎！我是您的漫畫風格客戶經理 Evelyn，您可以隨時叫我換一張漫畫形象，或在右側輸入電郵與密碼完成開戶。", "speaking");
+    aiCtrl.speak("嗨！我是 Evelyn，想先看看美股行情，还是我帮你填开户表？", "speaking");
   } else {
     aiCtrl.stopSpeak();
   }

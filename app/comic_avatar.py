@@ -228,32 +228,40 @@ def generate_comic_beats(beats: list[dict[str, str]]) -> list[dict[str, Any]]:
         return [f.result() for f in futs]
 
 
+def generate_classroom_comic_page(visual_prompt: str, page_num: int = 1) -> dict[str, Any]:
+    """Generate a single Makoto Shinkai university classroom manga page on demand."""
+    visual = (visual_prompt or "").strip() or "teaching stock portfolio strategy at classroom podium"
+    seed = secrets.randbelow(999_999) + 1
+    full_prompt = _build_shinkai_classroom_prompt(visual, gender="female")
+    live = _try_live_image_gen(full_prompt, seed, width=896, height=512, timeout=14)
+    if live:
+        img_bytes, ctype = live
+        token = f"k{secrets.token_hex(8)}"
+        _cache_put(token, img_bytes, ctype, f"新海诚课堂漫画第{page_num}页")
+        return {"ok": True, "image_url": f"/api/ai/avatar-image/{token}", "source": "live-ai"}
+    preset = _pick_preset(visual, gender_hint="female")
+    return {"ok": True, "image_url": preset["url"], "source": "preset-comic"}
+
+
 def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female") -> list[dict[str, Any]]:
-    """Generate 4 Makoto Shinkai university-classroom comic panel illustrations in parallel."""
-    def _gen_one(idx: int, panel: dict[str, Any]) -> dict[str, Any]:
+    """Generate first page immediately; remaining pages return visual_prompt for fast on-demand page-turn loading."""
+    total = min(len(panels), 8)
+    out: list[dict[str, Any]] = []
+    for idx, panel in enumerate(panels[:total]):
         visual = str(panel.get("visual_prompt") or panel.get("caption") or "teaching stock portfolio strategy at classroom podium")
-        seed = secrets.randbelow(999_999) + 1
-        full_prompt = _build_shinkai_classroom_prompt(visual, gender=gender)
-        live = _try_live_image_gen(full_prompt, seed, width=1024, height=576, timeout=14)
-        if live:
-            img_bytes, ctype = live
-            token = f"k{secrets.token_hex(8)}"
-            _cache_put(token, img_bytes, ctype, f"新海誠課堂漫畫第{idx + 1}格")
-            img_url = f"/api/ai/avatar-image/{token}"
-            src = "live-ai"
-        else:
-            preset = _pick_preset(visual, gender_hint=gender)
-            img_url = preset["url"]
-            src = "preset-comic"
-        return {
+        img_url = ""
+        src = "pending"
+        if idx == 0:
+            res = generate_classroom_comic_page(visual, page_num=1)
+            img_url = res["image_url"]
+            src = res["source"]
+        out.append({
             "panel": idx + 1,
-            "title": str(panel.get("title") or f"第 {idx + 1} 格"),
+            "title": str(panel.get("title") or f"第 {idx + 1} 页"),
             "caption": str(panel.get("caption") or ""),
             "dialogue": str(panel.get("dialogue") or ""),
+            "visual_prompt": visual,
             "image_url": img_url,
             "source": src,
-        }
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = [pool.submit(_gen_one, i, p) for i, p in enumerate(panels[:4])]
-        return [f.result() for f in futs]
+        })
+    return out

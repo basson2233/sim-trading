@@ -722,7 +722,7 @@ function wireAiCompanion() {
     defaultMuted: false,
     onSend: sendTradeAiMessage,
   });
-  tradeAiCtrl.appendMessage("assistant", "您好！我是 Evelyn。平時我會安靜待命，只有回覆您時才會開口說話；點擊麥克風說話後可先確認再發送，按 F 鍵或「全屏」即可免鍵盤沉浸式投資！");
+  tradeAiCtrl.appendMessage("assistant", "嗨！我是 Evelyn，今天想先看哪只美股，还是聊聊你的持仓？");
   fetch("/api/ai/status").then((r) => r.json()).then((st) => {
     const el = $("#aiModeStatus");
     if (el && st && st.label) {
@@ -755,46 +755,137 @@ function wireAiCompanion() {
   if ($("#tradeSwapAvatarBtn")) $("#tradeSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
   if ($("#fsSwapAvatarBtn")) $("#fsSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
 
+  const comicBook = {panels: [], index: 0, loadingMap: {}};
+
+  function ensureComicPageImage(idx) {
+    const p = comicBook.panels[idx];
+    if (!p || p.image_url || comicBook.loadingMap[idx]) return;
+    comicBook.loadingMap[idx] = true;
+    api("/api/ai/comic-page", {
+      method: "POST",
+      body: {visual_prompt: p.visual_prompt || p.caption || "", page_num: idx + 1},
+    })
+      .then((res) => {
+        if (res && res.image_url) {
+          p.image_url = res.image_url;
+          if (comicBook.index === idx) renderComicBookPage(idx, null);
+        }
+      })
+      .catch(() => {})
+      .finally(() => { comicBook.loadingMap[idx] = false; });
+  }
+
+  function renderComicBookPage(idx, flipDir) {
+    const body = $("#comicStripBody");
+    const nav = $("#comicNavBar");
+    const counter = $("#comicPageCounter");
+    const dots = $("#comicPageDots");
+    const prevBtn = $("#comicPrevBtn");
+    const nextBtn = $("#comicNextBtn");
+    if (!body || !comicBook.panels.length) return;
+    const total = comicBook.panels.length;
+    comicBook.index = Math.max(0, Math.min(total - 1, idx));
+    const p = comicBook.panels[comicBook.index];
+
+    // Load current page if pending + silently pre-render next page for instant turn
+    ensureComicPageImage(comicBook.index);
+    if (comicBook.index + 1 < total) ensureComicPageImage(comicBook.index + 1);
+
+    body.classList.remove("flip-next", "flip-prev");
+    if (flipDir === "next" || flipDir === "prev") {
+      void body.offsetWidth;
+      body.classList.add(flipDir === "next" ? "flip-next" : "flip-prev");
+    }
+
+    const imgHtml = p.image_url
+      ? `<img src="${p.image_url}" alt="">`
+      : `<div class="comic-page-loading">🎨 正在繪製第 ${comicBook.index + 1} 頁新海誠漫畫…</div>`;
+    body.innerHTML =
+      `<div class="comic-book-img-wrap">` +
+        imgHtml +
+        `<span class="comic-panel-num">${esc(p.title || ("第 " + (comicBook.index + 1) + " 頁"))}</span>` +
+        `<div class="comic-book-speech"></div>` +
+      `</div>` +
+      `<div class="comic-book-cap"></div>`;
+    body.querySelector(".comic-book-speech").textContent = p.dialogue || "";
+    body.querySelector(".comic-book-cap").textContent = p.caption || "";
+
+    if (nav) nav.classList.remove("hidden");
+    if (counter) counter.textContent = `第 ${comicBook.index + 1} / ${total} 頁`;
+    if (prevBtn) prevBtn.disabled = comicBook.index === 0;
+    if (nextBtn) {
+      nextBtn.disabled = comicBook.index === total - 1;
+      nextBtn.textContent = comicBook.index === total - 1 ? "已到最後一頁 ✓" : "下一頁 ▶";
+    }
+    if (dots) {
+      dots.innerHTML = comicBook.panels.map((_, i) =>
+        `<button type="button" class="comic-dot${i === comicBook.index ? " on" : ""}" data-page="${i}" aria-label="第 ${i + 1} 頁"></button>`
+      ).join("");
+    }
+  }
+
   async function openEducationalComicStrip() {
     const modal = $("#comicStripModal");
     const body = $("#comicStripBody");
+    const nav = $("#comicNavBar");
     const titleEl = $("#comicStripTitle");
     const lessonEl = $("#comicStripLesson");
     if (!modal || !body) return;
     modal.classList.remove("hidden");
-    titleEl.textContent = "🎨 正在創作你的投資教育四格漫畫…";
-    lessonEl.textContent = "AI 正在讀取你的交易紀錄與對話內容，繪製 4 格連環漫畫（約 8–12 秒）";
-    body.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:48px 16px;font-size:14px">⏳ 正在生成 4 格劇本與漫畫分鏡…</div>`;
+    if (nav) nav.classList.add("hidden");
+    comicBook.panels = [];
+    comicBook.index = 0;
+    comicBook.loadingMap = {};
+    titleEl.textContent = "🎨 正在創作你的投資教育漫畫…";
+    lessonEl.textContent = "AI 正在讀取你的交易紀錄與對話，自動規劃頁數並繪製第 1 頁（約 4–6 秒）";
+    body.innerHTML = `<div class="comic-page-loading" style="min-height:320px">⏳ AI 編劇構思頁數與新海誠分鏡中…</div>`;
     try {
       const data = await api("/api/ai/comic-strip", {
         method: "POST",
-        body: {gender: tradeAiCtrl ? tradeAiCtrl.getGender() : "female"},
+        body: {gender: "female"},
       });
-      titleEl.textContent = "📖 " + (data.title || "我的投資實戰四格漫畫");
+      comicBook.panels = data.panels || [];
+      titleEl.textContent = `📖 ${data.title || "我的投資實戰課堂漫畫"}（共 ${comicBook.panels.length} 頁）`;
       lessonEl.textContent = "💡 核心財商重點：" + (data.lesson || "");
-      body.innerHTML = "";
-      (data.panels || []).forEach((p) => {
-        const card = document.createElement("div");
-        card.className = "comic-panel";
-        card.innerHTML =
-          `<div class="comic-panel-img-wrap">` +
-            `<img src="${p.image_url}" alt="">` +
-            `<span class="comic-panel-num">${p.title || ("第 " + p.panel + " 格")}</span>` +
-            `<div class="comic-panel-speech"></div>` +
-          `</div>` +
-          `<div class="comic-panel-cap"></div>`;
-        card.querySelector(".comic-panel-speech").textContent = p.dialogue || "";
-        card.querySelector(".comic-panel-cap").textContent = p.caption || "";
-        body.appendChild(card);
-      });
+      renderComicBookPage(0, null);
     } catch (err) {
-      body.innerHTML = `<div class="msg err" style="grid-column:1/-1;padding:24px">❌ 生成失敗：${err.message}</div>`;
+      body.innerHTML = `<div class="msg err" style="padding:24px">❌ 生成失敗：${err.message}</div>`;
     }
   }
+
   if ($("#tradeComicStripBtn")) $("#tradeComicStripBtn").addEventListener("click", openEducationalComicStrip);
   if ($("#fsComicStripBtn")) $("#fsComicStripBtn").addEventListener("click", openEducationalComicStrip);
   if ($("#comicRegenBtn")) $("#comicRegenBtn").addEventListener("click", openEducationalComicStrip);
   if ($("#comicCloseBtn")) $("#comicCloseBtn").addEventListener("click", () => $("#comicStripModal").classList.add("hidden"));
+  if ($("#comicPrevBtn")) $("#comicPrevBtn").addEventListener("click", () => {
+    if (comicBook.index > 0) renderComicBookPage(comicBook.index - 1, "prev");
+  });
+  if ($("#comicNextBtn")) $("#comicNextBtn").addEventListener("click", () => {
+    if (comicBook.index + 1 < comicBook.panels.length) renderComicBookPage(comicBook.index + 1, "next");
+  });
+  if ($("#comicPageDots")) $("#comicPageDots").addEventListener("click", (e) => {
+    const d = e.target.closest("[data-page]");
+    if (!d) return;
+    const target = Number(d.dataset.page);
+    if (!isNaN(target) && target !== comicBook.index) {
+      renderComicBookPage(target, target > comicBook.index ? "next" : "prev");
+    }
+  });
+  if ($("#comicReadBtn")) $("#comicReadBtn").addEventListener("click", () => {
+    const p = comicBook.panels[comicBook.index];
+    if (p && tradeAiCtrl) tradeAiCtrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
+  });
+  document.addEventListener("keydown", (e) => {
+    const modal = $("#comicStripModal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    if (e.key === "ArrowRight" && comicBook.index + 1 < comicBook.panels.length) {
+      renderComicBookPage(comicBook.index + 1, "next");
+    } else if (e.key === "ArrowLeft" && comicBook.index > 0) {
+      renderComicBookPage(comicBook.index - 1, "prev");
+    } else if (e.key === "Escape") {
+      modal.classList.add("hidden");
+    }
+  });
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
