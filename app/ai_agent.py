@@ -9,12 +9,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
 from typing import Any
 
 import requests
+
+log = logging.getLogger("sim-trading")
 
 from .engine import Engine, TradingError
 from .symbols import SymbolError, normalize
@@ -573,26 +576,37 @@ def _run_gemini_http_loop(
 ) -> tuple[str | None, list[str]]:
     contents: list[dict] = [{"role": "user", "parts": [{"text": user_prompt}]}]
     tools_used: list[str] = []
+    is_gemini3 = "gemini-3" in url.lower()
+    gen_cfg: dict[str, Any] = {
+        "temperature": 0.4,
+        "maxOutputTokens": 1024,
+    }
+    if is_gemini3:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+    else:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+
     try:
         for _ in range(4):
             payload: dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
                 "tools": tools,
-                "generationConfig": {
-                    "temperature": 0.4,
-                    "maxOutputTokens": 320,
-                    "thinkingConfig": {"thinkingBudget": 0},
-                },
+                "generationConfig": gen_cfg,
             }
-            req_kw: dict[str, Any] = {"json": payload, "timeout": 20}
+            req_kw: dict[str, Any] = {"json": payload, "timeout": 25}
             if headers:
                 req_kw["headers"] = headers
             resp = requests.post(url, **req_kw)
+            if resp.status_code in (429, 500, 503):
+                time.sleep(0.6)
+                resp = requests.post(url, **req_kw)
             if resp.status_code != 200:
+                log.warning("Gemini/Vertex HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
                 return None, tools_used
             candidates = resp.json().get("candidates") or []
             if not candidates:
+                log.warning("Gemini/Vertex empty candidates: %s", (resp.text or "")[:300])
                 return None, tools_used
             parts = (candidates[0].get("content") or {}).get("parts") or []
             contents.append({"role": "model", "parts": parts})
@@ -600,6 +614,8 @@ def _run_gemini_http_loop(
             fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
             if not fn_calls:
                 reply_text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                if not reply_text:
+                    log.warning("Gemini/Vertex empty text parts (finishReason=%s)", candidates[0].get("finishReason"))
                 return (reply_text or None), tools_used
 
             fn_response_parts = []
