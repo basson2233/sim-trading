@@ -177,10 +177,14 @@ def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str
         "voice": {"languageCode": lang_code, "name": voice_name},
         "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.05},
     }
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    quota_proj = (os.environ.get("FIRESTORE_PROJECT") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "").strip()
+    if quota_proj:
+        headers["X-Goog-User-Project"] = quota_proj
     try:
         resp = requests.post(
             "https://texttospeech.googleapis.com/v1/text:synthesize",
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            headers=headers,
             json=payload,
             timeout=12,
         )

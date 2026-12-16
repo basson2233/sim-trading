@@ -83,6 +83,7 @@
     let activeAudio = null;
     let activeAudioUrl = null;
     let ttsAbort = null;
+    let speakSeq = 0;
     let mossAvailable = null; // null = check once on first speak or via /api/ai/status
 
     function isRealisticAvatar() {
@@ -266,13 +267,21 @@
     }
 
     function stopSpeak() {
+      speakSeq += 1;
       stopLipSync();
       if (ttsAbort) {
         try { ttsAbort.abort(); } catch {}
         ttsAbort = null;
       }
       if (activeAudio) {
-        try { activeAudio.pause(); activeAudio.src = ""; } catch {}
+        try {
+          activeAudio.onplay = null;
+          activeAudio.onended = null;
+          activeAudio.onerror = null;
+          activeAudio.pause();
+          activeAudio.removeAttribute("src");
+          activeAudio.load();
+        } catch {}
         activeAudio = null;
       }
       if (activeAudioUrl) {
@@ -363,7 +372,15 @@
         return;
       }
 
-      // Try Google Cloud TTS (WaveNet, gender-matched) / OpenMOSS via backend /api/ai/tts first
+      // Try Google Cloud TTS (WaveNet, gender-matched) via backend /api/ai/tts
+      const mySeq = speakSeq;
+      let fallbackUsed = false;
+      const triggerFallback = () => {
+        if (mySeq !== speakSeq || fallbackUsed) return;
+        fallbackUsed = true;
+        speakWebSpeechFallback(clean, speakAction, estDurationMs);
+      };
+
       ttsAbort = new AbortController();
       fetch("/api/ai/tts", {
         method: "POST",
@@ -372,33 +389,38 @@
         signal: ttsAbort.signal,
       })
         .then((res) => {
+          if (mySeq !== speakSeq) throw Object.assign(new Error("stale"), {name: "AbortError"});
           if (!res.ok) {
             if (res.status === 503) mossAvailable = false;
-            throw new Error("MOSS unavailable");
+            throw new Error("TTS unavailable");
           }
           mossAvailable = true;
           return res.blob();
         })
         .then((blob) => {
+          if (mySeq !== speakSeq) return;
+          if ("speechSynthesis" in window) {
+            try { window.speechSynthesis.cancel(); } catch {}
+          }
           activeAudioUrl = URL.createObjectURL(blob);
           const audio = new Audio(activeAudioUrl);
           activeAudio = audio;
           audio.onplay = () => {
+            if (mySeq !== speakSeq) return;
             setAction(speakAction);
             startLipSync();
           };
           audio.onended = () => {
+            if (mySeq !== speakSeq) return;
             stopLipSync();
             if (!listening) setAction("idle");
           };
-          audio.onerror = () => {
-            speakWebSpeechFallback(clean, speakAction, estDurationMs);
-          };
-          audio.play().catch(() => speakWebSpeechFallback(clean, speakAction, estDurationMs));
+          audio.onerror = () => triggerFallback();
+          audio.play().catch(() => triggerFallback());
         })
         .catch((err) => {
-          if (err && err.name === "AbortError") return;
-          speakWebSpeechFallback(clean, speakAction, estDurationMs);
+          if (mySeq !== speakSeq || (err && err.name === "AbortError")) return;
+          triggerFallback();
         });
     }
 
