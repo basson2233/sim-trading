@@ -202,7 +202,7 @@ def synthesize_siliconflow_moss_tts(text: str) -> tuple[bytes, str] | None:
         voice = f"{model}:{voice.split(':')[-1]}"
     base_url = (os.environ.get("SILICONFLOW_BASE_URL") or "https://api.siliconflow.cn").strip().rstrip("/")
     if "cosyvoice" in model.lower():
-        style_prompt = (os.environ.get("SILICONFLOW_TTS_PROMPT") or "用自然親切的香港粵語說這句話").strip()
+        style_prompt = (os.environ.get("SILICONFLOW_TTS_PROMPT") or "").strip()
         spoken_input = f"{style_prompt}<|endofprompt|>{clean}" if style_prompt else clean
     else:
         spoken_input = clean if clean.startswith("[S1]") else f"[S1]{clean}"
@@ -297,7 +297,7 @@ def get_ai_status() -> dict:
     if sf_tts:
         tts_connected = True
         tts_model = os.environ.get("SILICONFLOW_TTS_MODEL") or "FunAudioLLM/CosyVoice2-0.5B"
-        tts_label = "SiliconFlow 粵語女聲 (CosyVoice2)" if "cosyvoice" in tts_model.lower() else f"SiliconFlow ({tts_model})"
+        tts_label = "SiliconFlow 標準普通話女聲 (CosyVoice2)" if "cosyvoice" in tts_model.lower() else f"SiliconFlow ({tts_model})"
     elif g_tts:
         tts_connected = True
         tts_model = "yue-HK-Standard-A"
