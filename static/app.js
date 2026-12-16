@@ -908,19 +908,31 @@ function wireSuggest() {
 }
 
 
-function renderQuickChips(symbols) {
-  const list = (symbols && symbols.length) ? symbols : QUICK;
-  $("#quickChips").innerHTML = list.map((s) => `<span class="chip" data-sym="${esc(s)}">${esc(s)}</span>`).join("");
+function fmtDollarVol(v) {
+  if (v == null || !isFinite(v) || v <= 0) return "";
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(0)}M`;
+  return `$${Math.round(v).toLocaleString()}`;
+}
+
+function renderQuickChips(items) {
+  const list = (items && items.length)
+    ? items.map((x) => (typeof x === "string" ? {symbol: x, dollarVolume: null} : x))
+    : QUICK.map((s) => ({symbol: s, dollarVolume: null}));
+  $("#quickChips").innerHTML = list.map((x) => {
+    const dv = fmtDollarVol(x.dollarVolume);
+    return `<span class="chip" data-sym="${esc(x.symbol)}" title="${dv ? "即時成交額 " + dv : ""}">${esc(x.symbol)}${dv ? ` <small class="muted" style="font-weight:500">${dv}</small>` : ""}</span>`;
+  }).join("");
 }
 
 async function loadHotSymbols() {
   if (!state.user) return;
   try {
     const data = await api("/api/symbols/hot");
-    const symbols = (data.symbols || []).map((x) => x.symbol).filter(Boolean);
-    if (symbols.length) {
-      state.hotSymbols = symbols;
-      renderQuickChips(symbols);
+    const items = (data.symbols || []).filter((x) => x && x.symbol);
+    if (items.length) {
+      state.hotSymbols = items;
+      renderQuickChips(items);
     } else if (!state.hotSymbols) {
       renderQuickChips(QUICK);
     }
@@ -941,7 +953,8 @@ function init() {
   });
   document.body.addEventListener("click", async (e) => {
     const t = e.target;
-    if (t.dataset.sym) { loadSymbol(t.dataset.sym); window.scrollTo({top: 0, behavior: "smooth"}); }
+    const symEl = t.closest && t.closest("[data-sym]");
+    if (symEl) { loadSymbol(symEl.dataset.sym); window.scrollTo({top: 0, behavior: "smooth"}); }
     if (t.dataset.sell) {
       await loadSymbol(t.dataset.sell); $("#sideSeg button[data-v=SELL]").click(); $("#oQty").value = t.dataset.qty; updateEstimate();
       window.scrollTo({top: 0, behavior: "smooth"});

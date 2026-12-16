@@ -56,8 +56,11 @@ log = logging.getLogger("sim-trading")
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 COOKIE = "sim_session"
-# Default quick-pick chips (static/app.js QUICK) for /api/symbols/hot
-DEFAULT_HOT_SYMBOLS = ["AAPL", "TSLA", "NVDA", "MSFT", "GOOGL", "AMZN", "META", "JPM", "SPY"]
+# Candidate pool for /api/symbols/hot (ranked live by US dollar volume: price × volume, top 10 returned)
+DEFAULT_HOT_SYMBOLS = [
+    "NVDA", "SPY", "QQQ", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL",
+    "AMD", "AVGO", "PLTR", "NFLX", "COIN", "JPM", "BABA", "IWM", "LLY",
+]
 
 
 def data_dir() -> Path:
@@ -446,7 +449,10 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             else:
                 ranked.append(item)
         ranked.sort(key=lambda x: x["dollarVolume"], reverse=True)
-        return {"symbols": ranked + missing}
+        out = ranked + missing
+        if symbols is None:
+            out = out[:10]
+        return {"symbols": out}
 
     @app.get("/api/quote")
     def quote(symbol: str, user=Depends(current_user)):
