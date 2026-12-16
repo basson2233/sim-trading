@@ -206,6 +206,35 @@ def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url:
     }
 
 
+def generate_comic_beats(beats: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Generate 2-3 sequential female Makoto Shinkai comic cutscene frames in parallel (~3-4s total)."""
+    sliced = beats[:3]
+    if not sliced:
+        return []
+
+    def _gen_beat(idx: int, item: dict[str, str]) -> dict[str, Any]:
+        scene = str(item.get("scene_prompt") or "").strip()
+        if not scene:
+            fallbacks = [
+                "tilting head thoughtfully looking at a glowing tablet in a sunlit Hong Kong financial lounge",
+                "holding a glowing tablet toward viewer with a warm confident smile overlooking Victoria Harbour",
+                "leaning forward enthusiastically with bright eyes beside golden-hour clouds outside large windows",
+            ]
+            scene = fallbacks[idx % len(fallbacks)]
+        res = generate_comic_scene(scene, gender="female")
+        return {
+            "index": idx + 1,
+            "text": str(item.get("text") or "").strip(),
+            "image_url": res["image_url"],
+            "source": res["source"],
+            "scene_prompt": scene,
+        }
+
+    with ThreadPoolExecutor(max_workers=len(sliced)) as pool:
+        futs = [pool.submit(_gen_beat, i, b) for i, b in enumerate(sliced)]
+        return [f.result() for f in futs]
+
+
 def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female") -> list[dict[str, Any]]:
     """Generate 4 Makoto Shinkai university-classroom comic panel illustrations in parallel."""
     def _gen_one(idx: int, panel: dict[str, Any]) -> dict[str, Any]:

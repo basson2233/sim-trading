@@ -348,6 +348,131 @@
       }
     }
 
+    const THINKING_CUES = [
+      "嗯…讓我想一下喔…",
+      "等我看看最新資料…",
+      "好喔，我幫你查一下…",
+      "稍等我一下下喔…",
+    ];
+
+    function setThinkingCue() {
+      stopSpeak();
+      setAction("analyzing");
+      const cue = THINKING_CUES[Math.floor(Math.random() * THINKING_CUES.length)];
+      setComicBubble(cue, false);
+      if (subtitleEl) {
+        subtitleEl.textContent = cue;
+        subtitleEl.classList.remove("warn");
+      }
+    }
+
+    function speakSingleBeatPromise(text, speakAction, mySeq) {
+      return new Promise((resolve) => {
+        const clean = String(text || "").replace(/[*_`#⚠️❌✅]/g, " ").trim().slice(0, 260);
+        if (!clean || mySeq !== speakSeq) { resolve(); return; }
+        const estDurationMs = Math.max(1500, Math.min(6000, clean.length * 165));
+        if (muted) {
+          setAction(speakAction);
+          startLipSync();
+          fallbackSpeakTimer = setTimeout(() => {
+            stopLipSync();
+            resolve();
+          }, Math.min(estDurationMs, 2600));
+          return;
+        }
+        let finished = false;
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          stopLipSync();
+          resolve();
+        };
+        const fallback = () => {
+          if (mySeq !== speakSeq) { done(); return; }
+          if (!("speechSynthesis" in window)) {
+            setAction(speakAction);
+            startLipSync();
+            fallbackSpeakTimer = setTimeout(done, Math.min(estDurationMs, 2400));
+            return;
+          }
+          try {
+            window.speechSynthesis.cancel();
+            const utt = new SpeechSynthesisUtterance(clean);
+            utt.lang = "zh-CN";
+            utt.rate = 1.06;
+            utt.onstart = () => { if (mySeq === speakSeq) { setAction(speakAction); startLipSync(); } };
+            utt.onend = done;
+            utt.onerror = done;
+            window.speechSynthesis.speak(utt);
+          } catch { done(); }
+        };
+
+        ttsAbort = new AbortController();
+        fetch("/api/ai/tts", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({text: clean, gender: currentGender}),
+          signal: ttsAbort.signal,
+        })
+          .then((res) => {
+            if (mySeq !== speakSeq) throw Object.assign(new Error("stale"), {name: "AbortError"});
+            if (!res.ok) throw new Error("TTS unavailable");
+            return res.blob();
+          })
+          .then((blob) => {
+            if (mySeq !== speakSeq) { done(); return; }
+            if ("speechSynthesis" in window) { try { window.speechSynthesis.cancel(); } catch {} }
+            activeAudioUrl = URL.createObjectURL(blob);
+            const audio = new Audio(activeAudioUrl);
+            activeAudio = audio;
+            audio.onplay = () => { if (mySeq === speakSeq) { setAction(speakAction); startLipSync(); } };
+            audio.onended = done;
+            audio.onerror = fallback;
+            audio.play().catch(fallback);
+          })
+          .catch((err) => {
+            if (mySeq !== speakSeq || (err && err.name === "AbortError")) { done(); return; }
+            fallback();
+          });
+      });
+    }
+
+    async function playComicBeats(beats, isWarning) {
+      const list = Array.isArray(beats) ? beats.filter((b) => b && b.text) : [];
+      if (!list.length) return false;
+      stopSpeak();
+      const mySeq = speakSeq;
+      const speakAction = isWarning ? "warning" : "speaking";
+      // Preload all comic slice images in parallel for instant frame transitions
+      list.forEach((b) => { if (b.image_url) { const im = new Image(); im.src = b.image_url; } });
+
+      for (let i = 0; i < list.length; i++) {
+        if (mySeq !== speakSeq) return true;
+        const b = list[i];
+        if (b.image_url) {
+          setAvatarUrl(b.image_url, `漫畫分鏡 ${i + 1} / ${list.length}`, "female");
+          stages.forEach((s) => {
+            if (!s || !s.idle) return;
+            s.idle.classList.remove("comic-cutscene-pan");
+            void s.idle.offsetWidth;
+            s.idle.classList.add("comic-cutscene-pan");
+          });
+        }
+        setComicBubble(b.text, isWarning);
+        if (subtitleEl) {
+          subtitleEl.textContent = b.text;
+          subtitleEl.classList.toggle("warn", !!isWarning);
+        }
+        await speakSingleBeatPromise(b.text, speakAction, mySeq);
+        if (mySeq !== speakSeq) return true;
+        if (i < list.length - 1) {
+          await new Promise((r) => setTimeout(r, 260));
+        }
+      }
+      if (mySeq === speakSeq && !listening) setAction("idle");
+      return true;
+    }
+
     function speak(text, actionOverride) {
       if (!text) return;
       stopSpeak();
@@ -598,6 +723,8 @@
       setComicBubble,
       setTabletCard,
       applyDynamicScene,
+      setThinkingCue,
+      playComicBeats,
     };
   }
 

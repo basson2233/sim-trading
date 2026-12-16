@@ -670,17 +670,12 @@ function renderTradeAiSuggestions(suggestions) {
 async function sendTradeAiMessage(text) {
   if (!tradeAiCtrl) return;
   tradeAiCtrl.appendMessage("user", text);
-  tradeAiCtrl.setAction("analyzing");
+  tradeAiCtrl.setThinkingCue();
   renderTradeAiSuggestions([]);
   const histToSend = tradeAiHistory.slice(-6);
   tradeAiHistory.push({role: "user", text});
   try {
     const res = await api("/api/ai/chat", {method: "POST", body: {message: text, history: histToSend}});
-    if (res.avatar_url) {
-      tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label, res.avatar_gender);
-    } else if (res.scene_prompt) {
-      tradeAiCtrl.applyDynamicScene(res.scene_prompt);
-    }
     tradeAiCtrl.setTabletCard(res.tablet_card || null);
     const reply = res.reply || "已處理您的請求。";
     tradeAiHistory.push({role: "assistant", text: reply});
@@ -691,7 +686,15 @@ async function sendTradeAiMessage(text) {
       refreshAccount();
       loadIndices();
     }
-    tradeAiCtrl.speak(reply, res.is_risk_warning ? "warning" : "speaking");
+    if (res.avatar_url) {
+      tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label, res.avatar_gender);
+      tradeAiCtrl.speak(reply, res.is_risk_warning ? "warning" : "speaking");
+    } else if (Array.isArray(res.beats) && res.beats.length > 0) {
+      tradeAiCtrl.playComicBeats(res.beats, !!res.is_risk_warning);
+    } else {
+      if (res.scene_prompt) tradeAiCtrl.applyDynamicScene(res.scene_prompt);
+      tradeAiCtrl.speak(reply, res.is_risk_warning ? "warning" : "speaking");
+    }
   } catch (err) {
     tradeAiCtrl.setAction("warning");
     tradeAiCtrl.appendMessage("assistant", "❌ " + err.message, true);

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216i">
+<link rel="stylesheet" href="/static/style.css?v=20261216j">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -86,7 +86,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216i"></script>
+<script src="/static/ai-agent.js?v=20261216j"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -184,7 +184,7 @@ function renderRegSuggestions(suggestions) {
 
 async function sendAiRegQuery(text) {
   aiCtrl.appendMessage("user", text);
-  aiCtrl.setAction("analyzing");
+  aiCtrl.setThinkingCue();
   renderRegSuggestions([]);
   const histToSend = regAiHistory.slice(-6);
   regAiHistory.push({role: "user", text});
@@ -195,11 +195,6 @@ async function sendAiRegQuery(text) {
       body: JSON.stringify({message: text, history: histToSend})
     });
     const data = await res.json();
-    if (data.avatar_url) {
-      aiCtrl.setAvatarUrl(data.avatar_url, data.avatar_label, data.avatar_gender);
-    } else if (data.scene_prompt) {
-      aiCtrl.applyDynamicScene(data.scene_prompt);
-    }
     aiCtrl.setTabletCard(data.tablet_card || null);
     if (data.prefill) {
       if (data.prefill.username) $("#rUsername").value = data.prefill.username;
@@ -210,7 +205,15 @@ async function sendAiRegQuery(text) {
     if (regAiHistory.length > 12) regAiHistory = regAiHistory.slice(-12);
     aiCtrl.appendMessage("assistant", reply);
     renderRegSuggestions(data.suggestions);
-    aiCtrl.speak(reply, "speaking");
+    if (data.avatar_url) {
+      aiCtrl.setAvatarUrl(data.avatar_url, data.avatar_label, data.avatar_gender);
+      aiCtrl.speak(reply, "speaking");
+    } else if (Array.isArray(data.beats) && data.beats.length > 0) {
+      aiCtrl.playComicBeats(data.beats, false);
+    } else {
+      if (data.scene_prompt) aiCtrl.applyDynamicScene(data.scene_prompt);
+      aiCtrl.speak(reply, "speaking");
+    }
   } catch {
     aiCtrl.setAction("idle");
     aiCtrl.appendMessage("assistant", "請直接輸入電郵與密碼完成開戶。", true);

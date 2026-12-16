@@ -323,6 +323,44 @@ def _strip_think(text: str) -> str:
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "").strip()
 
 
+def _extract_beats(raw_text: str) -> tuple[str, list[dict[str, str]], list[str]]:
+    """Parse multi-beat comic cutscene format:
+    [BEAT: spoken line | SCENE: short English visual description]
+    plus [SUGGESTIONS: a | b | c].
+    Returns (full_reply, beats, suggestions).
+    """
+    text_no_sug, suggestions = _extract_suggestions(raw_text)
+    beat_matches = list(re.finditer(
+        r"[\[\【]\s*BEAT\s*[:：]\s*(.+?)\s*(?:[|｜]\s*SCENE\s*[:：]\s*(.+?))?\s*[\]\】]",
+        text_no_sug,
+        re.IGNORECASE | re.DOTALL,
+    ))
+    if beat_matches:
+        beats: list[dict[str, str]] = []
+        for m in beat_matches[:3]:
+            line = re.sub(r"\s+", " ", (m.group(1) or "").strip())
+            scene = re.sub(r"\s+", " ", (m.group(2) or "").strip())[:240]
+            if line:
+                beats.append({"text": line, "scene_prompt": scene})
+        if beats:
+            full_reply = " ".join(b["text"] for b in beats).strip()
+            return full_reply, beats, suggestions
+
+    # Fallback: strip single [SCENE: ...] if present and split into 2 natural sentences
+    clean_text, single_scene = _extract_scene(text_no_sug)
+    parts = [p.strip() for p in re.split(r"(?<=[。！？!?])\s*", clean_text) if p.strip()]
+    if len(parts) >= 2:
+        beats = [
+            {"text": parts[0], "scene_prompt": single_scene or "thinking warmly while checking a glowing tablet by a sunlit Hong Kong window"},
+            {"text": "".join(parts[1:]), "scene_prompt": "smiling warmly toward viewer in a sunlit Hong Kong financial lounge overlooking Victoria Harbour"},
+        ]
+    elif clean_text:
+        beats = [{"text": clean_text, "scene_prompt": single_scene}]
+    else:
+        beats = []
+    return clean_text, beats, suggestions
+
+
 def _extract_scene(raw_text: str) -> tuple[str, str]:
     """Extract [SCENE: <english visual scene description>] from LLM reply and strip it."""
     text = (raw_text or "").strip()
@@ -1084,11 +1122,12 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     reg_system_prompt = (
         f"今天是 {today_str}。你是 Evelyn，一位親切活潑的香港年輕女理財顧問，正在開戶專櫃跟還沒登入的訪客面對面聊天。\n"
         f"{cap_desc}\n"
-        "【說話風格（極重要）】：一定要像真人面對面聊天，簡短自然、直接講重點，嚴格控制在 15~42 個字（1~2 句話即可）！"
-        "絕對不要說「您好！歡迎來到我們的平台」「我可以為您提供以下服務」「建議您…」這類 AI 客服套話，也不要列點或用 Markdown。\n"
-        "查股價務必調用 get_stock_quote；問新聞務必調用 get_stock_news（嚴禁編造）；幫填表調用 prefill_registration。\n"
-        "回覆最後另起兩行加上：\n"
-        "[SCENE: short English anime scene matching this moment]\n"
+        "【互動漫畫切片模式（極重要）】：像真人邊思考邊聊天一樣，把你的回覆分成 2 段簡短自然的話（每段 10~25 字，不要 AI 客服套話，不要 Markdown），"
+        "第 1 段是自然反應/思考/查資料的口吻，第 2 段講重點或輕鬆提問。每段都配一個簡短英文新海誠漫畫畫面描寫（動作/表情/道具/背景位置會變化）！\n"
+        "查股價務必先調用 get_stock_quote；問新聞務必先調用 get_stock_news（嚴禁編造）；幫填表調用 prefill_registration。\n"
+        "嚴格按以下格式輸出（2~3 個 BEAT + 1 行 SUGGESTIONS）：\n"
+        "[BEAT: 第一段自然短話 | SCENE: short English anime scene 1, e.g. tilting head thoughtfully looking at glowing tablet]\n"
+        "[BEAT: 第二段重點短話 | SCENE: short English anime scene 2, e.g. holding tablet toward viewer with warm smile by sunlit window]\n"
         "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
         "（3 個 4~10 字的自然短選項，切勿出現需要登入的「立即下單」）。"
     )
@@ -1142,15 +1181,16 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            reply_no_scene, scene_prompt = _extract_scene(reply_raw)
-            reply, suggestions = _extract_suggestions(reply_no_scene)
+            from .comic_avatar import generate_comic_beats
+            reply, parsed_beats, suggestions = _extract_beats(reply_raw)
+            rendered_beats = generate_comic_beats(parsed_beats) if (parsed_beats and not avatar_box) else []
             out_reg: dict[str, Any] = {
                 "reply": reply,
                 "action": "analyzing" if (prefill_box or avatar_box) else "speaking",
                 "prefill": prefill_box,
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "suggestions": suggestions,
-                "scene_prompt": scene_prompt,
+                "beats": rendered_beats,
             }
             if card_box:
                 out_reg["tablet_card"] = card_box[-1]
@@ -1358,12 +1398,13 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         system_prompt = (
             f"今天是 {today_str}。你是 Evelyn，一位親切活潑的香港年輕女理財顧問，正在交易專櫃跟用戶面對面聊天。\n"
             f"{cap_desc}\n"
-            "【說話風格（極重要）】：像真人朋友兼理財顧問一樣輕鬆直接，嚴格控制在 18~48 個字（1~2 句短話即可）！"
-            "絕不要長篇大論、不要列點、不要講 AI 客服套話或用 Markdown。\n"
-            "買賣股票、清倉、查股價、查大盤、查持倉直接調用對應工具；問新聞務必先調用 get_stock_news（嚴禁編造）。"
+            "【互動漫畫切片模式（極重要）】：像真人邊思考邊聊天一樣，把回覆分成 2~3 段簡短自然的話（每段 10~25 字，不要 AI 套話，不要 Markdown），"
+            "第 1 段是自然思考/查看數據的口吻，第 2 段講實戰結果或行情，必要時第 3 段順口提醒風控或問下一步。每段配不同動作/道具/背景的簡短英文新海誠分鏡！\n"
+            "買賣股票、清倉、查股價、查大盤、查持倉務必直接調用對應工具；問新聞務必先調用 get_stock_news（嚴禁編造）。"
             "若單隻高波動股倉位 > 50%，順口用一句短話提醒分散風險。\n"
-            "回覆最後另起兩行加上：\n"
-            "[SCENE: short English anime scene matching this moment]\n"
+            "嚴格按以下格式輸出：\n"
+            "[BEAT: 第一段自然短話 | SCENE: short English anime scene 1]\n"
+            "[BEAT: 第二段重點短話 | SCENE: short English anime scene 2]\n"
             "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
             "（3 個 4~10 字的自然短選項）。"
         )
@@ -1381,8 +1422,9 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            reply_no_scene, scene_prompt = _extract_scene(reply_raw)
-            reply, suggestions = _extract_suggestions(reply_no_scene)
+            from .comic_avatar import generate_comic_beats
+            reply, parsed_beats, suggestions = _extract_beats(reply_raw)
+            rendered_beats = generate_comic_beats(parsed_beats) if (parsed_beats and not avatar_box) else []
             pf_after = engine.portfolio(username)
             risk_warn, _, _ = _assess_concentration(pf_after)
             out_chat: dict[str, Any] = {
@@ -1393,7 +1435,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "tools_used": tools_used,
                 "suggestions": suggestions,
-                "scene_prompt": scene_prompt,
+                "beats": rendered_beats,
             }
             if card_box:
                 out_chat["tablet_card"] = card_box[-1]
