@@ -1615,36 +1615,36 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
 
     default_panels = [
         {
-            "title": "第 1 格・投資起手式",
-            "caption": f"{username} 帶著 USD 1,000,000 來到維港 VIP 專櫃，準備開啟美股實戰！",
-            "dialogue": "先看清楚大盤與龍頭股，再決定第一筆倉位吧！",
-            "visual_prompt": "welcoming client at Hong Kong VIP banking counter overlooking Victoria Harbour, pointing at glowing market tablet",
+            "title": "第 1 格・課堂舉手提問",
+            "caption": f"午後陽光灑進香港大學金融教室，{username} 舉起平板向理財專家展示自己的模擬美股帳戶。",
+            "dialogue": "老師，我剛買了美股，現在這個配置有什麼問題嗎？",
+            "visual_prompt": "university student raising hand at wooden desk holding a glowing tablet showing portfolio, mentor smiling at lecture podium",
         },
         {
-            "title": "第 2 格・實戰出擊",
+            "title": "第 2 格・專家診斷盲點",
             "caption": (
-                f"最近操作了 {trades[0].get('symbol', '美股')}，目前總資產 ${float(total.get('equity') or 1000000):,.0f}。"
-                if trades else "正在觀察蘋果、英偉達與標普 500 ETF 的即時走勢。"
+                f"專家查看了 {trades[0].get('symbol', '美股')} 等紀錄，指出倉位集中度與波動風險是新手最常見的盲點。"
+                if trades else "專家指出只觀望不動或單押單一熱門科技股，都很難平衡收益與風險。"
             ),
-            "dialogue": "買入之前，別忘了檢視自己的倉位比例喔！",
-            "visual_prompt": "standing in front of glowing Wall Street stock ticker wall holding a holographic tablet showing green and red stock charts",
+            "dialogue": "看投影幕！如果單隻高波動股票倉位太高，回撤會讓你心態失衡喔。",
+            "visual_prompt": "financial expert standing beside glowing classroom projector screen showing candlestick chart and risk curve, pointing earnestly",
         },
         {
-            "title": "第 3 格・財商風控課",
-            "caption": "單押高波動個股容易大起大落，適度分散能有效降低最大回撤。",
-            "dialogue": "把雞蛋分在科技龍頭與大盤 ETF，夏普比率會更穩健！",
-            "visual_prompt": "explaining risk diversification with a glowing pie chart hologram in a sunlit modern Hong Kong financial lounge",
+            "title": "第 3 格・黑板實戰改進",
+            "caption": "理財專家在黑板畫出核心資產配置比例：寬基 ETF 打底，搭配精選科技龍頭與現金緩衝。",
+            "dialogue": "建議把單股控制在 30% 內，再搭配 SPY 或 QQQ 分散風險！",
+            "visual_prompt": "close-up of mentor drawing asset allocation pie chart on green classroom chalkboard while student takes notes attentively",
         },
         {
-            "title": "第 4 格・下階段目標",
-            "caption": "記錄每次交易理由、定期覆盤，你也能一步步成為理性投資高手！",
-            "dialogue": "準備好挑戰下一輪操作和全班排行榜了嗎？",
-            "visual_prompt": "giving an encouraging thumbs up and confident smile by floor-to-ceiling Victoria Harbour skyline windows at golden hour",
+            "title": "第 4 格・黃昏課後頓悟",
+            "caption": "金黃晚霞照亮維港與教室窗邊，學生豁然開朗，準備用更理性的紀律開啟下一筆實戰交易。",
+            "dialogue": "原來分散配置和風控這麼重要！我馬上優化我的投資組合！",
+            "visual_prompt": "golden sunset light flooding classroom windows with dramatic glowing clouds, student smiling brightly with notebook, mentor giving thumbs up",
         },
     ]
 
-    title = f"{username} 的美股實戰財商四格漫畫"
-    lesson = "分散配置、控制單股倉位並記錄每次交易理由，是長期提升夏普比率的關鍵。"
+    title = f"{username} 的新海誠風・大學金融課堂實戰漫畫"
+    lesson = "透過課堂覆盤找出倉位集中與追高盲點，用寬基 ETF 搭配核心個股，穩步提升風險收益比。"
     panels = default_panels
 
     ds_cfg = get_deepseek_config()
@@ -1669,17 +1669,21 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                         {
                             "role": "system",
                             "content": (
-                                "你是香港高校金融科技課程的漫畫編劇。請根據用戶的真實交易紀錄、持倉盈虧與 AI 對話，"
-                                "創作一部 4 格投資教育漫畫腳本，嚴格輸出純 JSON（不要 Markdown 代碼塊）："
-                                '{"title":"漫畫標題","lesson":"一句核心財商總結",'
-                                '"panels":[{"title":"第1格標題","caption":"旁白(20~38字)","dialogue":"角色台詞(15~28字)","visual_prompt":"short English anime scene description with different location/pose/props"}]}'
-                                "。4 格的場景位置與動作必須有明顯變化（例如：專櫃看平板、交易大廳大螢幕前、維港窗邊圖表分析、擊掌慶祝或風控提醒）。"
+                                "你是新海誠動畫風格的金融科技課程漫畫編劇。主題固定為「理財專家老師與大學生在陽光大學教室裡上課互動」，"
+                                "根據用戶真實的交易紀錄、持倉結構、盈虧與 AI 對話內容，創作一部 4 格投資診斷教育漫畫腳本：\n"
+                                "- 第1格：大學生在課堂上展示自己剛做的交易/持倉並提問\n"
+                                "- 第2格：理財專家一針見血診斷用戶現在投資的具體問題（例如單股過集中、追高、沒分散、空倉等）\n"
+                                "- 第3格：專家在黑板/投影幕上給出具體可執行的改進建議（具體比例、ETF搭配或風控紀律）\n"
+                                "- 第4格：黃昏課堂中大學生頓悟並準備改進下一步操作\n"
+                                "嚴格輸出純 JSON（不要 Markdown 代碼塊）："
+                                '{"title":"漫畫標題","lesson":"一句核心問題與改進總結",'
+                                '"panels":[{"title":"第1格標題","caption":"旁白(20~40字，點出用戶真實股票/問題)","dialogue":"課堂人物台詞(15~30字)","visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
                             ),
                         },
                         {"role": "user", "content": prompt_data},
                     ],
                     "temperature": 0.6,
-                    "max_tokens": 900,
+                    "max_tokens": 950,
                 },
                 timeout=20,
             )

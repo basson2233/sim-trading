@@ -99,18 +99,33 @@ def _pick_preset(style_prompt: str, exclude_url: str = "", gender_hint: str = ""
 def _build_comic_prompt(style_prompt: str, gender: str = "female") -> str:
     base = (style_prompt or "").strip()
     char_desc = (
-        "handsome energetic young Hong Kong male financial advisor in tailored navy suit"
+        "handsome energetic young Hong Kong male financial expert mentor in smart tailored navy suit"
         if gender == "male"
-        else "young energetic Hong Kong female financial advisor in tailored navy blazer and white blouse"
+        else "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
     )
     if not base:
-        base = f"{char_desc}, smiling warmly across a modern Hong Kong VIP desk overlooking Victoria Harbour"
+        base = f"{char_desc}, smiling warmly across a sunlit Hong Kong desk overlooking Victoria Harbour and radiant clouds"
     else:
         base = f"{char_desc}, {base}"
     return (
-        f"Japanese anime manga webtoon visual novel CG illustration, vibrant cel-shaded comic art style, "
-        f"clean ink lineart, 16:9 widescreen cinematic framing, {base}, "
-        f"expressive anime eyes, rich dynamic lighting, no text, no watermark"
+        f"Makoto Shinkai anime film art style, Your Name and Suzume aesthetic, breathtaking luminous clouds and golden-hour sunlight, "
+        f"warm volumetric sunbeams streaming through floor-to-ceiling windows, intricate painted anime background, subtle cinematic lens flare, "
+        f"16:9 widescreen anime frame, {base}, expressive anime eyes, vibrant emotional atmosphere, no text, no watermark"
+    )
+
+
+def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -> str:
+    mentor_desc = (
+        "charismatic young male financial expert professor in tailored suit"
+        if gender == "male"
+        else "warm energetic young female financial expert mentor in smart navy blazer"
+    )
+    return (
+        f"Makoto Shinkai anime film art style, Your Name and Weathering With You aesthetic, "
+        f"sunlit Hong Kong university classroom with towering golden-hour clouds outside large windows, "
+        f"warm volumetric sunbeams, floating dust motes, intricate painted anime classroom interior, "
+        f"{mentor_desc} teaching a university student in casual campus attire, {scene_prompt}, "
+        f"16:9 widescreen cinematic anime frame, vivid colors, gentle lens flare, no text, no speech bubbles, no watermark"
     )
 
 
@@ -217,17 +232,29 @@ def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url:
 
 
 def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female") -> list[dict[str, Any]]:
-    """Generate 4 comic panel illustrations in parallel for the educational 4-panel comic strip."""
+    """Generate 4 Makoto Shinkai university-classroom comic panel illustrations in parallel."""
     def _gen_one(idx: int, panel: dict[str, Any]) -> dict[str, Any]:
-        visual = str(panel.get("visual_prompt") or panel.get("caption") or "Hong Kong stock market manga scene")
-        res = generate_comic_scene(visual, gender=gender)
+        visual = str(panel.get("visual_prompt") or panel.get("caption") or "teaching stock portfolio strategy at classroom podium")
+        seed = secrets.randbelow(999_999) + 1
+        full_prompt = _build_shinkai_classroom_prompt(visual, gender=gender)
+        live = _try_live_image_gen(full_prompt, seed, width=1024, height=576, timeout=14)
+        if live:
+            img_bytes, ctype = live
+            token = f"k{secrets.token_hex(8)}"
+            _cache_put(token, img_bytes, ctype, f"新海誠課堂漫畫第{idx + 1}格")
+            img_url = f"/api/ai/avatar-image/{token}"
+            src = "live-ai"
+        else:
+            preset = _pick_preset(visual, gender_hint=gender)
+            img_url = preset["url"]
+            src = "preset-comic"
         return {
             "panel": idx + 1,
             "title": str(panel.get("title") or f"第 {idx + 1} 格"),
             "caption": str(panel.get("caption") or ""),
             "dialogue": str(panel.get("dialogue") or ""),
-            "image_url": res["image_url"],
-            "source": res["source"],
+            "image_url": img_url,
+            "source": src,
         }
 
     with ThreadPoolExecutor(max_workers=4) as pool:
