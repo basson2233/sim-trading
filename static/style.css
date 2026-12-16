@@ -190,6 +190,24 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .ai-avatar-stage .avatar-frame.swap-fade{opacity:.35;transition:opacity .25s ease}
 @keyframes comicSpeakPulse{0%,100%{transform:scale(1);filter:brightness(1)}50%{transform:scale(1.018);filter:brightness(1.05)}}
 .ai-avatar-stage .avatar-frame.comic-speaking{animation:comicSpeakPulse 1.1s ease-in-out infinite}
+/* ---- In-Panel Manga Speech Bubble & Simulated Tablet Card ---- */
+.comic-bubble{position:absolute;top:10px;right:10px;max-width:62%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:14px 14px 4px 14px;padding:7px 11px;font-size:12px;font-weight:700;line-height:1.4;box-shadow:3px 3px 0 rgba(15,23,42,.85);z-index:4;pointer-events:none}
+.comic-bubble.warn{background:#fef2f2;border-color:#dc2626;color:#991b1b}
+.ai-fs-bg .comic-bubble{top:72px;left:24px;right:auto;max-width:360px;font-size:14px;padding:10px 14px;border-radius:16px 16px 16px 4px}
+.comic-tablet-card{position:absolute;right:10px;bottom:10px;background:rgba(15,23,42,.88);border:1.5px solid #38bdf8;border-radius:10px;padding:6px 10px;color:#e0f2fe;font-size:11px;box-shadow:0 4px 16px rgba(56,189,248,.3);backdrop-filter:blur(8px);z-index:4;pointer-events:none;max-width:72%}
+.comic-card-title{font-weight:700;color:#7dd3fc;font-size:11px}
+.comic-card-val{font-weight:700;color:#fff;font-size:12px;margin-top:2px}
+.ai-fs-bg .comic-tablet-card{left:24px;right:auto;bottom:210px;font-size:13px;padding:9px 14px}
+/* ---- 4-Panel Educational Comic Strip Modal ---- */
+.comic-modal-box{width:min(940px,95vw);max-height:90vh;overflow-y:auto}
+.comic-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:720px){.comic-grid{grid-template-columns:1fr}}
+.comic-panel{background:#0b0f14;border:2.5px solid #e2e8f0;border-radius:10px;overflow:hidden;display:flex;flex-direction:column;box-shadow:4px 4px 0 rgba(0,0,0,.6)}
+.comic-panel-img-wrap{position:relative;aspect-ratio:16/9;background:#111827;overflow:hidden}
+.comic-panel-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.comic-panel-num{position:absolute;top:8px;left:8px;background:#facc15;color:#0f172a;font-weight:800;font-size:11px;padding:3px 8px;border:2px solid #0f172a;border-radius:6px}
+.comic-panel-speech{position:absolute;right:8px;bottom:8px;max-width:74%;background:#fff;color:#0f172a;border:2px solid #0f172a;border-radius:12px 12px 2px 12px;padding:5px 9px;font-size:11px;font-weight:700;line-height:1.35;box-shadow:2px 2px 0 rgba(15,23,42,.8)}
+.comic-panel-cap{padding:8px 10px;font-size:12px;line-height:1.45;color:#e2e8f0;background:#111827;border-top:2px solid #334155}
 
 /* ---- Voice Draft Confirmation Bar (No Auto-Send) ---- */
 .ai-voice-confirm{padding:8px 10px;border-top:1px solid var(--accent);background:rgba(59,130,246,.12);display:flex;flex-direction:column;gap:6px;font-size:12px}

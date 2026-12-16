@@ -1,12 +1,11 @@
-"""Real-time comic/manga advisor image generator & preset fallback for sim-trading.
+"""Real-time comic/manga advisor, dynamic scene generator, and 4-panel educational comic strip engine.
 
-Generates 16:9 anime/manga visual-novel CG illustrations on demand:
-- Registration page calls `generate_comic_avatar(...)` in real time when opening AI interactive mode.
-- Users can ask Evelyn ("幫我換一張圖" / "換個賽博朋克漫畫風" / "換個男顧問") via the
-  `change_advisor_avatar` AI / MCP tool, or click the "🎨 換圖" button.
-- Primary live generator: Pollinations.ai (no API key needed) or optional SiliconFlow/OpenAI Images API.
-- Instant fallback: curated 16:9 local anime/manhua VIP counter illustrations in `static/images/advisor/`
-  so the UI never breaks or stalls if free upstream image APIs are slow or rate-limited.
+Features:
+1. `generate_comic_avatar(style_prompt, exclude_url)`: generates/swaps 16:9 comic advisor + detects gender (`female`/`male`).
+2. `generate_comic_scene(scene_prompt, gender, style_hint)`: generates a dynamic 16:9 comic scene per dialogue turn
+   (varying pose, props such as holding a glowing tablet showing stock charts, and background location).
+3. `generate_comic_strip_panels(panels, gender)`: generates 4 distinct comic panels in parallel for the
+   interactive FinTech Educational Comic Strip based on user trades + chat logs.
 """
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import logging
 import os
 import secrets
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -31,25 +31,28 @@ COMIC_PRESETS = [
         "id": "comic_default",
         "url": "/static/images/advisor/comic_default.jpg",
         "label": "日系視覺小說・維港女顧問",
+        "gender": "female",
         "keywords": ("女", "默認", "預設", "日系", "清新", "溫柔", "evelyn", "anime"),
     },
     {
         "id": "comic_hk",
         "url": "/static/images/advisor/comic_hk.jpg",
         "label": "活力港漫・馬尾理財導師",
+        "gender": "female",
         "keywords": ("港漫", "熱血", "馬尾", "少年", "活力", "漫畫", "comic", "manhua"),
     },
     {
         "id": "comic_male",
         "url": "/static/images/advisor/comic_male.jpg",
         "label": "日系動漫・陽光男顧問",
+        "gender": "male",
         "keywords": ("男", "帥哥", "小哥哥", "男生", "西裝男", "male", "boy", "guy"),
     },
 ]
 
 # In-memory LRU cache of generated images: token -> (bytes, content_type, style_label)
 _AVATAR_CACHE: OrderedDict[str, tuple[bytes, str, str]] = OrderedDict()
-_MAX_CACHE = 24
+_MAX_CACHE = 48
 
 
 def _cache_put(token: str, data: bytes, ctype: str, label: str) -> None:
@@ -67,32 +70,52 @@ def get_cached_avatar(token: str) -> tuple[bytes, str] | None:
     return item[0], item[1]
 
 
-def _pick_preset(style_prompt: str, exclude_url: str = "") -> dict[str, Any]:
+def detect_gender(text: str, default: str = "female") -> str:
+    low = (text or "").lower()
+    if any(k in low for k in ("男", "帥哥", "帅哥", "小哥哥", "男生", "西裝男", "male", "boy", "man", "guy")):
+        return "male"
+    if any(k in low for k in ("女", "美女", "小姐姐", "女生", "馬尾", "马尾", "female", "girl", "woman")):
+        return "female"
+    return default
+
+
+def _pick_preset(style_prompt: str, exclude_url: str = "", gender_hint: str = "") -> dict[str, Any]:
     low = (style_prompt or "").lower()
     if any(k in low for k in ("寫實", "写实", "真人", "照片", "realistic")):
-        return {"id": "realistic", "url": "/static/images/advisor/idle.jpg", "label": "寫實風格・維港專櫃"}
+        return {"id": "realistic", "url": "/static/images/advisor/idle.jpg", "label": "寫實風格・維港專櫃", "gender": "female"}
     for preset in COMIC_PRESETS:
         if any(k in low for k in preset["keywords"]):
             if preset["url"] != exclude_url:
                 return preset
-    candidates = [p for p in COMIC_PRESETS if p["url"] != exclude_url] or COMIC_PRESETS
+    pool = COMIC_PRESETS
+    if gender_hint in ("male", "female"):
+        gender_pool = [p for p in COMIC_PRESETS if p["gender"] == gender_hint]
+        if gender_pool:
+            pool = gender_pool
+    candidates = [p for p in pool if p["url"] != exclude_url] or pool
     return candidates[secrets.randbelow(len(candidates))]
 
 
-def _build_comic_prompt(style_prompt: str) -> str:
+def _build_comic_prompt(style_prompt: str, gender: str = "female") -> str:
     base = (style_prompt or "").strip()
+    char_desc = (
+        "handsome energetic young Hong Kong male financial advisor in tailored navy suit"
+        if gender == "male"
+        else "young energetic Hong Kong female financial advisor in tailored navy blazer and white blouse"
+    )
     if not base:
-        base = "young energetic Hong Kong female financial advisor in navy blazer smiling warmly at VIP desk with Victoria Harbour skyline"
+        base = f"{char_desc}, smiling warmly across a modern Hong Kong VIP desk overlooking Victoria Harbour"
+    else:
+        base = f"{char_desc}, {base}"
     return (
         f"Japanese anime manga webtoon visual novel CG illustration, vibrant cel-shaded comic art style, "
-        f"clean ink lineart, 16:9 widescreen first-person perspective across a modern Hong Kong VIP banking desk, "
-        f"{base}, expressive anime eyes, warm cinematic lighting, no text, no speech bubbles, no watermark"
+        f"clean ink lineart, 16:9 widescreen cinematic framing, {base}, "
+        f"expressive anime eyes, rich dynamic lighting, no text, no watermark"
     )
 
 
-def _try_live_image_gen(prompt: str, seed: int) -> tuple[bytes, str] | None:
+def _try_live_image_gen(prompt: str, seed: int, width: int = 1024, height: int = 576, timeout: int = 12) -> tuple[bytes, str] | None:
     """Attempt real-time comic image generation via SiliconFlow (if key set) or Pollinations.ai."""
-    # 1. Optional SiliconFlow FLUX/Kolors API if user sets SILICONFLOW_API_KEY
     sf_key = (os.environ.get("SILICONFLOW_API_KEY") or "").strip()
     if sf_key:
         try:
@@ -102,7 +125,7 @@ def _try_live_image_gen(prompt: str, seed: int) -> tuple[bytes, str] | None:
                 json={
                     "model": os.environ.get("SILICONFLOW_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell"),
                     "prompt": prompt,
-                    "image_size": "1024x576",
+                    "image_size": f"{width}x{height}",
                 },
                 timeout=15,
             )
@@ -115,14 +138,13 @@ def _try_live_image_gen(prompt: str, seed: int) -> tuple[bytes, str] | None:
         except Exception as exc:
             log.warning("SiliconFlow image gen failed: %s", exc)
 
-    # 2. Free Pollinations.ai real-time comic image generator (turbo/flux, fast timeout)
     if os.environ.get("DISABLE_LIVE_IMAGE_GEN", "0") == "1":
         return None
     model = (os.environ.get("POLLINATIONS_MODEL") or "turbo").strip()
     encoded = quote(prompt[:420], safe="")
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=576&model={model}&nologo=true&seed={seed}"
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width={width}&height={height}&model={model}&nologo=true&seed={seed}"
     try:
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
         ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
         if resp.status_code == 200 and ctype.startswith("image/") and len(resp.content) > 8000:
             return resp.content, ctype
@@ -134,26 +156,80 @@ def _try_live_image_gen(prompt: str, seed: int) -> tuple[bytes, str] | None:
 def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "") -> dict[str, Any]:
     """Generate a real-time 16:9 comic advisor image (with instant curated manga preset fallback)."""
     seed = secrets.randbelow(999_999) + 1
-    full_prompt = _build_comic_prompt(style_prompt)
+    gender = detect_gender(style_prompt, default="female")
+    # If user just clicked "换一张" with empty prompt, occasionally vary gender too
+    if not (style_prompt or "").strip() and secrets.randbelow(3) == 0:
+        gender = "male"
+    full_prompt = _build_comic_prompt(style_prompt, gender=gender)
     live = _try_live_image_gen(full_prompt, seed)
     if live:
         img_bytes, ctype = live
         token = f"c{secrets.token_hex(8)}"
-        label = (style_prompt or "即時生成漫畫風格").strip()[:28]
+        label = (style_prompt or ("陽光男顧問漫畫風" if gender == "male" else "維港女顧問漫畫風")).strip()[:28]
         _cache_put(token, img_bytes, ctype, label)
         return {
             "ok": True,
             "avatar_url": f"/api/ai/avatar-image/{token}",
             "source": "live-ai",
-            "style_label": f"即時漫畫生成・{label}",
+            "style_label": f"即時漫畫・{label}",
+            "gender": gender,
             "seed": seed,
         }
 
-    preset = _pick_preset(style_prompt, exclude_url=exclude_url)
+    preset = _pick_preset(style_prompt, exclude_url=exclude_url, gender_hint=gender if style_prompt else "")
     return {
         "ok": True,
         "avatar_url": preset["url"],
         "source": "preset-comic",
         "style_label": preset["label"],
+        "gender": preset["gender"],
         "seed": seed,
     }
+
+
+def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url: str = "") -> dict[str, Any]:
+    """Generate a dynamic story-driven comic scene matching the current conversation plot/action/location."""
+    seed = secrets.randbelow(999_999) + 1
+    clean_scene = (scene_prompt or "").strip()
+    if not clean_scene:
+        clean_scene = "leaning forward enthusiastically at a Hong Kong trading desk holding a glowing financial tablet"
+    full_prompt = _build_comic_prompt(clean_scene, gender=gender)
+    live = _try_live_image_gen(full_prompt, seed, width=1024, height=576, timeout=12)
+    if live:
+        img_bytes, ctype = live
+        token = f"s{secrets.token_hex(8)}"
+        _cache_put(token, img_bytes, ctype, "動態劇情漫畫")
+        return {
+            "ok": True,
+            "image_url": f"/api/ai/avatar-image/{token}",
+            "source": "live-ai",
+            "gender": gender,
+            "scene_prompt": clean_scene,
+        }
+    preset = _pick_preset(clean_scene, exclude_url=exclude_url, gender_hint=gender)
+    return {
+        "ok": True,
+        "image_url": preset["url"],
+        "source": "preset-comic",
+        "gender": preset["gender"],
+        "scene_prompt": clean_scene,
+    }
+
+
+def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female") -> list[dict[str, Any]]:
+    """Generate 4 comic panel illustrations in parallel for the educational 4-panel comic strip."""
+    def _gen_one(idx: int, panel: dict[str, Any]) -> dict[str, Any]:
+        visual = str(panel.get("visual_prompt") or panel.get("caption") or "Hong Kong stock market manga scene")
+        res = generate_comic_scene(visual, gender=gender)
+        return {
+            "panel": idx + 1,
+            "title": str(panel.get("title") or f"第 {idx + 1} 格"),
+            "caption": str(panel.get("caption") or ""),
+            "dialogue": str(panel.get("dialogue") or ""),
+            "image_url": res["image_url"],
+            "source": res["source"],
+        }
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_gen_one, i, p) for i, p in enumerate(panels[:4])]
+        return [f.result() for f in futs]

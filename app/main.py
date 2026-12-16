@@ -20,8 +20,15 @@ from .market_session import market_session_info
 from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
-from .ai_agent import fetch_us_indices, get_ai_status, handle_advisor_chat, handle_register_assist, synthesize_moss_tts
-from .comic_avatar import generate_comic_avatar, get_cached_avatar
+from .ai_agent import (
+    fetch_us_indices,
+    generate_educational_comic_strip,
+    get_ai_status,
+    handle_advisor_chat,
+    handle_register_assist,
+    synthesize_moss_tts,
+)
+from .comic_avatar import generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .cloud_store import (
     download_sqlite_from_gcs,
     ensure_chat_schema,
@@ -482,13 +489,14 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     class TtsIn(BaseModel):
         text: str
+        gender: Optional[str] = "female"
 
     @app.post("/api/ai/tts")
     def ai_tts(body: TtsIn):
-        """Proxy speech synthesis to OpenMOSS moss-tts-nano when configured; 503 triggers browser WebSpeech fallback."""
-        result = synthesize_moss_tts(body.text)
+        """Synthesize speech via Google Cloud TTS (gender-matched WaveNet) -> OpenMOSS; 503 triggers WebSpeech fallback."""
+        result = synthesize_moss_tts(body.text, gender=body.gender or "female")
         if result is None:
-            raise HTTPException(status_code=503, detail="MOSS-TTS-Nano 未配置或暫時無法連接")
+            raise HTTPException(status_code=503, detail="語音服務未配置或暫時無法連接")
         audio_bytes, media_type = result
         return Response(content=audio_bytes, media_type=media_type)
 
@@ -496,10 +504,33 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         style_prompt: Optional[str] = ""
         exclude_url: Optional[str] = ""
 
+    class SceneGenIn(BaseModel):
+        scene_prompt: str
+        gender: Optional[str] = "female"
+        exclude_url: Optional[str] = ""
+
+    class ComicStripIn(BaseModel):
+        gender: Optional[str] = "female"
+
     @app.post("/api/ai/avatar/generate")
     def ai_avatar_generate(body: AvatarGenIn):
         """Real-time comic/manga advisor image generation (pre-auth and post-auth)."""
         return generate_comic_avatar(style_prompt=body.style_prompt or "", exclude_url=body.exclude_url or "")
+
+    @app.post("/api/ai/scene/generate")
+    def ai_scene_generate(body: SceneGenIn):
+        """Generate a dynamic comic scene matching the latest dialogue plot/action/location."""
+        return generate_comic_scene(
+            scene_prompt=body.scene_prompt,
+            gender=body.gender or "female",
+            exclude_url=body.exclude_url or "",
+        )
+
+    @app.post("/api/ai/comic-strip")
+    def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
+        """Generate a 4-panel FinTech educational comic strip from the user's real trades and chat history."""
+        story = guard(build_user_story_context, engine, user["username"], 15)
+        return generate_educational_comic_strip(story, gender=body.gender or "female")
 
     @app.get("/api/ai/avatar-image/{token}")
     def ai_avatar_image(token: str):

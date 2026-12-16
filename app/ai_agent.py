@@ -8,10 +8,12 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import re
+import secrets
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -140,8 +142,64 @@ def get_moss_config() -> dict:
     }
 
 
-def synthesize_moss_tts(text: str) -> tuple[bytes, str] | None:
-    """Synthesize speech via OpenMOSS moss-tts-nano (cloud API or local server)."""
+GOOGLE_TTS_FEMALE_VOICES = [
+    ("cmn-TW", "cmn-TW-Wavenet-A"),
+    ("cmn-CN", "cmn-CN-Wavenet-A"),
+    ("cmn-CN", "cmn-CN-Wavenet-D"),
+]
+GOOGLE_TTS_MALE_VOICES = [
+    ("cmn-CN", "cmn-CN-Wavenet-B"),
+    ("cmn-CN", "cmn-CN-Wavenet-C"),
+    ("cmn-TW", "cmn-TW-Wavenet-B"),
+    ("cmn-TW", "cmn-TW-Wavenet-C"),
+]
+
+
+def is_google_tts_enabled() -> bool:
+    return (os.environ.get("GOOGLE_TTS_ENABLED") or "").strip() == "1"
+
+
+def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
+    """Synthesize natural Chinese speech via Google Cloud Text-to-Speech (WaveNet, 1M chars/mo free).
+    Randomly selects a voice from the gender-matched pool for natural variety."""
+    if not is_google_tts_enabled():
+        return None
+    clean = (text or "").strip()[:400]
+    if not clean:
+        return None
+    token = _get_gcp_access_token()
+    if not token:
+        return None
+    pool = GOOGLE_TTS_MALE_VOICES if (gender or "").lower() == "male" else GOOGLE_TTS_FEMALE_VOICES
+    lang_code, voice_name = pool[secrets.randbelow(len(pool))]
+    payload = {
+        "input": {"text": clean},
+        "voice": {"languageCode": lang_code, "name": voice_name},
+        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.05},
+    }
+    try:
+        resp = requests.post(
+            "https://texttospeech.googleapis.com/v1/text:synthesize",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=12,
+        )
+        if resp.status_code == 200:
+            b64 = resp.json().get("audioContent") or ""
+            if b64:
+                return base64.b64decode(b64), "audio/mpeg"
+        else:
+            log.warning("Google TTS HTTP %s: %s", resp.status_code, (resp.text or "")[:200])
+    except Exception as exc:
+        log.warning("Google TTS error: %s", exc)
+    return None
+
+
+def synthesize_moss_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
+    """Synthesize speech: Google Cloud TTS (WaveNet, gender-matched random voice) -> OpenMOSS moss-tts-nano."""
+    g_res = synthesize_google_tts(text, gender=gender)
+    if g_res is not None:
+        return g_res
     cfg = get_moss_config()
     if not cfg["enabled"]:
         return None
@@ -196,18 +254,41 @@ def get_ai_status() -> dict:
         model = "local-fallback"
         llm_label = "本地指令引擎"
 
-    tts_label = f"MOSS ({moss['model']})" if moss["enabled"] else "瀏覽器語音"
+    g_tts = is_google_tts_enabled()
+    if g_tts:
+        tts_connected = True
+        tts_model = "google-wavenet"
+        tts_label = "Google TTS (WaveNet)"
+    elif moss["enabled"]:
+        tts_connected = True
+        tts_model = moss["model"]
+        tts_label = f"MOSS ({moss['model']})"
+    else:
+        tts_connected = False
+        tts_model = "webspeech"
+        tts_label = "瀏覽器語音"
     return {
         "connected": connected,
         "model": model,
-        "tts_connected": moss["enabled"],
-        "tts_model": moss["model"] if moss["enabled"] else "webspeech",
+        "tts_connected": tts_connected,
+        "tts_model": tts_model,
         "label": f"{llm_label} · {tts_label}",
     }
 
 
 def _strip_think(text: str) -> str:
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "").strip()
+
+
+def _extract_scene(raw_text: str) -> tuple[str, str]:
+    """Extract [SCENE: <english visual scene description>] from LLM reply and strip it."""
+    text = (raw_text or "").strip()
+    m = re.search(r"[\[\【]\s*SCENE\s*[:：]\s*(.+?)\s*[\]\】]", text, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return text, ""
+    clean = (text[:m.start()] + " " + text[m.end():]).strip()
+    clean = re.sub(r"\s{2,}", " ", clean)
+    return clean, m.group(1).strip()[:260]
 
 
 def _extract_suggestions(raw_text: str) -> tuple[str, list[str]]:
@@ -965,28 +1046,45 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
         "如果客人問某家公司或大盤的新聞、昨晚消息或近期動態，務必先調用 get_stock_news 工具查詢真實最新新聞再總結回覆，嚴禁憑記憶編造財報或過時新聞！"
         "如果客人想讓你幫忙填寫註冊資料，調用 prefill_registration 工具。"
         "回覆保持簡潔自然口語化（40~110字內，適合語音朗讀），不要使用 Markdown 符號。"
-        "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+        "回覆最後務必另起兩行分別加上：\n"
+        "[SCENE: 一句簡短英文畫面描寫，描繪角色當下配合對話的動作、道具與背景位置，例如 holding a glowing tablet showing hot US stock charts toward viewer in a Hong Kong trading lounge]\n"
+        "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
         "根據剛才的對話給出 3 個客人下一步最可能回覆的簡短選項（每個 4~14 字，且切勿提供「立即下單」等需要登入後才可用的選項）。"
     )
     hist_block = _format_history(history)
     reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
 
-    def _make_reg_exec(prefill_box: dict[str, str], avatar_box: dict[str, str]):
+    def _make_reg_exec(prefill_box: dict[str, str], avatar_box: dict[str, str], card_box: list[dict[str, str]]):
         def _exec(fn_name: str, fn_args: dict) -> dict:
             if fn_name == "prefill_registration":
                 u = str(fn_args.get("username") or "Alex_HKU").strip()
                 em = str(fn_args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
                 prefill_box["username"] = u
                 prefill_box["email"] = em
+                card_box.append({"title": "📝 開戶表單預填", "value": f"{u} / {em}"})
                 return {"ok": True, "prefilled": prefill_box}
             if fn_name == "change_advisor_avatar":
                 from .comic_avatar import generate_comic_avatar
                 res = generate_comic_avatar(style_prompt=str(fn_args.get("style_prompt") or ""))
                 avatar_box["avatar_url"] = res["avatar_url"]
                 avatar_box["avatar_label"] = res["style_label"]
+                avatar_box["avatar_gender"] = res.get("gender", "female")
                 return res
             if feed is not None:
                 out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
+                if fn_name == "get_stock_quote" and isinstance(out, dict) and out.get("ok"):
+                    q = out.get("quote") or {}
+                    card_box.append({
+                        "title": f"📊 {q.get('symbol', '')} 即時報價",
+                        "value": f"${float(q.get('price') or 0):.2f} ({float(q.get('change_pct') or 0):+.2f}%)",
+                    })
+                elif fn_name == "get_market_indices" and isinstance(out, dict):
+                    idxs = out.get("indices") or []
+                    if idxs:
+                        card_box.append({
+                            "title": "📈 美股大盤平板實況",
+                            "value": " · ".join(f"{i['name_zh']} {i['change_pct']:+.2f}%" for i in idxs[:2]),
+                        })
                 return out
             return {"ok": False, "error": "feed unavailable"}
         return _exec
@@ -994,25 +1092,31 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     if deepseek_cfg["enabled"]:
         prefill_box: dict[str, str] = {}
         avatar_box: dict[str, str] = {}
+        card_box: list[dict[str, str]] = []
         reply_raw, _ = _run_openai_compat_loop(
             system_prompt=reg_system_prompt,
             user_prompt=reg_user_prompt,
             tools=OPENAI_REGISTER_TOOLS,
-            tool_executor=_make_reg_exec(prefill_box, avatar_box),
+            tool_executor=_make_reg_exec(prefill_box, avatar_box, card_box),
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            reply, suggestions = _extract_suggestions(reply_raw)
+            reply_no_scene, scene_prompt = _extract_scene(reply_raw)
+            reply, suggestions = _extract_suggestions(reply_no_scene)
             out_reg: dict[str, Any] = {
                 "reply": reply,
                 "action": "analyzing" if (prefill_box or avatar_box) else "speaking",
                 "prefill": prefill_box,
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "suggestions": suggestions,
+                "scene_prompt": scene_prompt,
             }
+            if card_box:
+                out_reg["tablet_card"] = card_box[-1]
             if avatar_box:
                 out_reg["avatar_url"] = avatar_box["avatar_url"]
                 out_reg["avatar_label"] = avatar_box["avatar_label"]
+                out_reg["avatar_gender"] = avatar_box["avatar_gender"]
             return out_reg
 
     if vertex_cfg["enabled"]:
@@ -1175,6 +1279,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         )
         portfolio_updated = False
         avatar_box: dict[str, str] = {}
+        card_box: list[dict[str, str]] = []
 
         def _ds_exec(fn_name: str, fn_args: dict) -> dict:
             nonlocal portfolio_updated
@@ -1184,6 +1289,27 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             if fn_name == "change_advisor_avatar" and isinstance(out, dict) and out.get("avatar_url"):
                 avatar_box["avatar_url"] = out["avatar_url"]
                 avatar_box["avatar_label"] = out.get("style_label", "")
+                avatar_box["avatar_gender"] = out.get("gender", "female")
+            elif fn_name == "get_stock_quote" and isinstance(out, dict) and out.get("ok"):
+                q = out.get("quote") or {}
+                card_box.append({
+                    "title": f"📊 {q.get('symbol', '')} 即時報價",
+                    "value": f"${float(q.get('price') or 0):.2f} ({float(q.get('change_pct') or 0):+.2f}%)",
+                })
+            elif fn_name == "place_us_order" and isinstance(out, dict) and out.get("ok"):
+                od = out.get("order") or {}
+                side_zh = "買入" if od.get("side") == "BUY" else "賣出"
+                card_box.append({
+                    "title": f"✅ 委託單：{side_zh} {od.get('symbol', '')}",
+                    "value": f"{int(od.get('qty') or 0)} 股 · {od.get('status', 'FILLED')}",
+                })
+            elif fn_name == "get_market_indices" and isinstance(out, dict):
+                idxs = out.get("indices") or []
+                if idxs:
+                    card_box.append({
+                        "title": "📈 美股大盤平板實況",
+                        "value": " · ".join(f"{i['name_zh']} {i['change_pct']:+.2f}%" for i in idxs[:2]),
+                    })
             return out
 
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1195,7 +1321,9 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             "只要用戶問到任何美股新聞、昨晚動態或近期消息，務必先調用 get_stock_news 查詢真實最新新聞標題再總結，嚴禁憑記憶編造財報或過時新聞！"
             "執行完工具後，用自然親切、簡潔口語化的中文（50~120字內，不要用 Markdown 符號）向用戶彙報真實結果。"
             "若單隻高波動美股倉位超過總資產 50%，務必提醒控制回撤與分散投資。"
-            "回覆最後務必另起一行加上 [SUGGESTIONS: 建議1 | 建議2 | 建議3]，"
+            "回覆最後務必另起兩行分別加上：\n"
+            "[SCENE: 一句簡短英文畫面描寫，隨劇情變化動作、道具與背景位置，例如 holding a glowing tablet showing AAPL chart in a Hong Kong trading room 或 celebrating beside a huge digital stock ticker wall]\n"
+            "[SUGGESTIONS: 建議1 | 建議2 | 建議3]\n"
             "根據用戶剛才的對話內容與當前持倉，給出 3 個用戶下一步最可能回覆的簡短選項（每個 4~14 字）。"
         )
         hist_block = _format_history(history)
@@ -1212,7 +1340,8 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             cfg=deepseek_cfg,
         )
         if reply_raw:
-            reply, suggestions = _extract_suggestions(reply_raw)
+            reply_no_scene, scene_prompt = _extract_scene(reply_raw)
+            reply, suggestions = _extract_suggestions(reply_no_scene)
             pf_after = engine.portfolio(username)
             risk_warn, _, _ = _assess_concentration(pf_after)
             out_chat: dict[str, Any] = {
@@ -1223,10 +1352,14 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "tools_used": tools_used,
                 "suggestions": suggestions,
+                "scene_prompt": scene_prompt,
             }
+            if card_box:
+                out_chat["tablet_card"] = card_box[-1]
             if avatar_box:
                 out_chat["avatar_url"] = avatar_box["avatar_url"]
                 out_chat["avatar_label"] = avatar_box["avatar_label"]
+                out_chat["avatar_gender"] = avatar_box["avatar_gender"]
             return out_chat
 
     # 0b. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
@@ -1467,4 +1600,105 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         "is_risk_warning": risk_warn,
         "portfolio_updated": False,
         "ai_mode": "local-fallback",
+    }
+
+
+def generate_educational_comic_strip(story_context: dict[str, Any], gender: str = "female") -> dict[str, Any]:
+    """Turn the user's real trades, portfolio, and AI chat history into a 4-panel FinTech educational comic strip."""
+    from .comic_avatar import generate_comic_strip_images
+
+    username = story_context.get("username") or "投資新手"
+    positions = story_context.get("positions") or []
+    trades = story_context.get("recent_trades") or []
+    chats = story_context.get("recent_conversations") or []
+    total = story_context.get("total") or {}
+
+    default_panels = [
+        {
+            "title": "第 1 格・投資起手式",
+            "caption": f"{username} 帶著 USD 1,000,000 來到維港 VIP 專櫃，準備開啟美股實戰！",
+            "dialogue": "先看清楚大盤與龍頭股，再決定第一筆倉位吧！",
+            "visual_prompt": "welcoming client at Hong Kong VIP banking counter overlooking Victoria Harbour, pointing at glowing market tablet",
+        },
+        {
+            "title": "第 2 格・實戰出擊",
+            "caption": (
+                f"最近操作了 {trades[0].get('symbol', '美股')}，目前總資產 ${float(total.get('equity') or 1000000):,.0f}。"
+                if trades else "正在觀察蘋果、英偉達與標普 500 ETF 的即時走勢。"
+            ),
+            "dialogue": "買入之前，別忘了檢視自己的倉位比例喔！",
+            "visual_prompt": "standing in front of glowing Wall Street stock ticker wall holding a holographic tablet showing green and red stock charts",
+        },
+        {
+            "title": "第 3 格・財商風控課",
+            "caption": "單押高波動個股容易大起大落，適度分散能有效降低最大回撤。",
+            "dialogue": "把雞蛋分在科技龍頭與大盤 ETF，夏普比率會更穩健！",
+            "visual_prompt": "explaining risk diversification with a glowing pie chart hologram in a sunlit modern Hong Kong financial lounge",
+        },
+        {
+            "title": "第 4 格・下階段目標",
+            "caption": "記錄每次交易理由、定期覆盤，你也能一步步成為理性投資高手！",
+            "dialogue": "準備好挑戰下一輪操作和全班排行榜了嗎？",
+            "visual_prompt": "giving an encouraging thumbs up and confident smile by floor-to-ceiling Victoria Harbour skyline windows at golden hour",
+        },
+    ]
+
+    title = f"{username} 的美股實戰財商四格漫畫"
+    lesson = "分散配置、控制單股倉位並記錄每次交易理由，是長期提升夏普比率的關鍵。"
+    panels = default_panels
+
+    ds_cfg = get_deepseek_config()
+    if ds_cfg["enabled"]:
+        prompt_data = json.dumps(
+            {
+                "username": username,
+                "total": total,
+                "positions": positions[:5],
+                "recent_trades": trades[:6],
+                "recent_chats": [{"role": c.get("role"), "text": str(c.get("text") or "")[:100]} for c in chats[-8:]],
+            },
+            ensure_ascii=False,
+        )
+        try:
+            resp = requests.post(
+                f"{ds_cfg['base_url']}/chat/completions",
+                headers={"Authorization": f"Bearer {ds_cfg['api_key']}", "Content-Type": "application/json"},
+                json={
+                    "model": ds_cfg["model"],
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是香港高校金融科技課程的漫畫編劇。請根據用戶的真實交易紀錄、持倉盈虧與 AI 對話，"
+                                "創作一部 4 格投資教育漫畫腳本，嚴格輸出純 JSON（不要 Markdown 代碼塊）："
+                                '{"title":"漫畫標題","lesson":"一句核心財商總結",'
+                                '"panels":[{"title":"第1格標題","caption":"旁白(20~38字)","dialogue":"角色台詞(15~28字)","visual_prompt":"short English anime scene description with different location/pose/props"}]}'
+                                "。4 格的場景位置與動作必須有明顯變化（例如：專櫃看平板、交易大廳大螢幕前、維港窗邊圖表分析、擊掌慶祝或風控提醒）。"
+                            ),
+                        },
+                        {"role": "user", "content": prompt_data},
+                    ],
+                    "temperature": 0.6,
+                    "max_tokens": 900,
+                },
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                raw = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                m = re.search(r"\{[\s\S]*\}", raw)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    if isinstance(parsed.get("panels"), list) and len(parsed["panels"]) >= 4:
+                        title = str(parsed.get("title") or title)
+                        lesson = str(parsed.get("lesson") or lesson)
+                        panels = parsed["panels"][:4]
+        except Exception as exc:
+            log.warning("Comic script generation fallback: %s", exc)
+
+    rendered = generate_comic_strip_images(panels, gender=gender)
+    return {
+        "ok": True,
+        "title": title,
+        "lesson": lesson,
+        "panels": rendered,
     }

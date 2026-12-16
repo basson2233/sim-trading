@@ -27,23 +27,36 @@
     }
   }
 
+  function getSavedAvatarGender() {
+    try {
+      return localStorage.getItem("simComicGender") || "female";
+    } catch {
+      return "female";
+    }
+  }
+
   function mountAvatarFrames(stageEl, initialUrl) {
     if (!stageEl) return null;
     const src = initialUrl || DEFAULT_COMIC_URL;
     stageEl.innerHTML =
       `<img class="avatar-frame active" data-frame="idle" src="${src}" alt="AI 漫畫客戶經理">` +
       `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
-      `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">`;
+      `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">` +
+      `<div class="comic-bubble hidden" data-comic-bubble></div>` +
+      `<div class="comic-tablet-card hidden" data-comic-card></div>`;
     return {
       stageEl,
       idle: stageEl.querySelector('[data-frame="idle"]'),
       talk1: stageEl.querySelector('[data-frame="talk1"]'),
       talk2: stageEl.querySelector('[data-frame="talk2"]'),
+      bubble: stageEl.querySelector('[data-comic-bubble]'),
+      card: stageEl.querySelector('[data-comic-card]'),
     };
   }
 
   function createAiAdvisorController(opts) {
     let currentAvatarUrl = getSavedAvatarUrl();
+    let currentGender = getSavedAvatarGender();
     const stages = (opts.stageEls || []).map((el) => mountAvatarFrames(el, currentAvatarUrl)).filter(Boolean);
     const badgeEls = (opts.badgeEls || []).filter(Boolean);
     const chatEl = opts.chatEl;
@@ -76,9 +89,13 @@
       return currentAvatarUrl === "/static/images/advisor/idle.jpg";
     }
 
-    function setAvatarUrl(url, label) {
+    function setAvatarUrl(url, label, gender) {
       if (!url) return;
       currentAvatarUrl = url;
+      if (gender === "male" || gender === "female") {
+        currentGender = gender;
+        try { localStorage.setItem("simComicGender", currentGender); } catch {}
+      }
       try { localStorage.setItem("simComicAvatarUrl", url); } catch {}
       stages.forEach((s) => {
         if (!s || !s.idle) return;
@@ -90,6 +107,53 @@
       if (label) {
         badgeEls.forEach((el) => { el.textContent = "🎨 " + label; });
       }
+    }
+
+    function setComicBubble(text, isWarning) {
+      const clean = String(text || "").trim();
+      const shortTxt = clean.length > 56 ? clean.slice(0, 55) + "…" : clean;
+      stages.forEach((s) => {
+        if (!s || !s.bubble) return;
+        if (!shortTxt) {
+          s.bubble.classList.add("hidden");
+          return;
+        }
+        s.bubble.textContent = shortTxt;
+        s.bubble.classList.toggle("warn", !!isWarning);
+        s.bubble.classList.remove("hidden");
+      });
+    }
+
+    function setTabletCard(card) {
+      stages.forEach((s) => {
+        if (!s || !s.card) return;
+        if (!card || !card.title) {
+          s.card.classList.add("hidden");
+          return;
+        }
+        s.card.innerHTML = `<div class="comic-card-title"></div><div class="comic-card-val"></div>`;
+        s.card.querySelector(".comic-card-title").textContent = card.title;
+        s.card.querySelector(".comic-card-val").textContent = card.value || "";
+        s.card.classList.remove("hidden");
+      });
+    }
+
+    let sceneReqSeq = 0;
+    function applyDynamicScene(scenePrompt) {
+      const sp = String(scenePrompt || "").trim();
+      if (!sp) return;
+      const mySeq = ++sceneReqSeq;
+      fetch("/api/ai/scene/generate", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl}),
+      })
+        .then((r) => r.ok ? r.json() : null)
+        .then((d) => {
+          if (mySeq !== sceneReqSeq || !d || !d.image_url) return;
+          setAvatarUrl(d.image_url, null, d.gender || currentGender);
+        })
+        .catch(() => {});
     }
 
     function showFrame(frameName) {
@@ -191,6 +255,9 @@
         div.textContent = text;
         chatEl.appendChild(div);
         chatEl.scrollTop = chatEl.scrollHeight;
+      }
+      if (role === "assistant") {
+        setComicBubble(text, isWarning);
       }
       if (role === "assistant" && subtitleEl) {
         subtitleEl.textContent = text;
@@ -296,12 +363,12 @@
         return;
       }
 
-      // Try OpenMOSS moss-tts-nano via backend /api/ai/tts first
+      // Try Google Cloud TTS (WaveNet, gender-matched) / OpenMOSS via backend /api/ai/tts first
       ttsAbort = new AbortController();
       fetch("/api/ai/tts", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({text: clean}),
+        body: JSON.stringify({text: clean, gender: currentGender}),
         signal: ttsAbort.signal,
       })
         .then((res) => {
@@ -505,6 +572,10 @@
       startListening,
       setAvatarUrl,
       getAvatarUrl: () => currentAvatarUrl,
+      getGender: () => currentGender,
+      setComicBubble,
+      setTabletCard,
+      applyDynamicScene,
     };
   }
 

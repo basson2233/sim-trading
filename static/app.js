@@ -677,8 +677,11 @@ async function sendTradeAiMessage(text) {
   try {
     const res = await api("/api/ai/chat", {method: "POST", body: {message: text, history: histToSend}});
     if (res.avatar_url) {
-      tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label);
+      tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label, res.avatar_gender);
+    } else if (res.scene_prompt) {
+      tradeAiCtrl.applyDynamicScene(res.scene_prompt);
     }
+    tradeAiCtrl.setTabletCard(res.tablet_card || null);
     const reply = res.reply || "已處理您的請求。";
     tradeAiHistory.push({role: "assistant", text: reply});
     if (tradeAiHistory.length > 12) tradeAiHistory = tradeAiHistory.slice(-12);
@@ -741,12 +744,53 @@ function wireAiCompanion() {
         method: "POST",
         body: {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl()},
       });
-      if (d && d.avatar_url) tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label);
+      if (d && d.avatar_url) tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label, d.gender);
     } catch {}
     finally { btns.forEach((b) => { b.disabled = false; }); }
   }
   if ($("#tradeSwapAvatarBtn")) $("#tradeSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
   if ($("#fsSwapAvatarBtn")) $("#fsSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
+
+  async function openEducationalComicStrip() {
+    const modal = $("#comicStripModal");
+    const body = $("#comicStripBody");
+    const titleEl = $("#comicStripTitle");
+    const lessonEl = $("#comicStripLesson");
+    if (!modal || !body) return;
+    modal.classList.remove("hidden");
+    titleEl.textContent = "🎨 正在創作你的投資教育四格漫畫…";
+    lessonEl.textContent = "AI 正在讀取你的交易紀錄與對話內容，繪製 4 格連環漫畫（約 8–12 秒）";
+    body.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:48px 16px;font-size:14px">⏳ 正在生成 4 格劇本與漫畫分鏡…</div>`;
+    try {
+      const data = await api("/api/ai/comic-strip", {
+        method: "POST",
+        body: {gender: tradeAiCtrl ? tradeAiCtrl.getGender() : "female"},
+      });
+      titleEl.textContent = "📖 " + (data.title || "我的投資實戰四格漫畫");
+      lessonEl.textContent = "💡 核心財商重點：" + (data.lesson || "");
+      body.innerHTML = "";
+      (data.panels || []).forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "comic-panel";
+        card.innerHTML =
+          `<div class="comic-panel-img-wrap">` +
+            `<img src="${p.image_url}" alt="">` +
+            `<span class="comic-panel-num">${p.title || ("第 " + p.panel + " 格")}</span>` +
+            `<div class="comic-panel-speech"></div>` +
+          `</div>` +
+          `<div class="comic-panel-cap"></div>`;
+        card.querySelector(".comic-panel-speech").textContent = p.dialogue || "";
+        card.querySelector(".comic-panel-cap").textContent = p.caption || "";
+        body.appendChild(card);
+      });
+    } catch (err) {
+      body.innerHTML = `<div class="msg err" style="grid-column:1/-1;padding:24px">❌ 生成失敗：${err.message}</div>`;
+    }
+  }
+  if ($("#tradeComicStripBtn")) $("#tradeComicStripBtn").addEventListener("click", openEducationalComicStrip);
+  if ($("#fsComicStripBtn")) $("#fsComicStripBtn").addEventListener("click", openEducationalComicStrip);
+  if ($("#comicRegenBtn")) $("#comicRegenBtn").addEventListener("click", openEducationalComicStrip);
+  if ($("#comicCloseBtn")) $("#comicCloseBtn").addEventListener("click", () => $("#comicStripModal").classList.add("hidden"));
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
