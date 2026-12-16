@@ -759,7 +759,7 @@ function wireAiCompanion() {
     try {
       const d = await api("/api/ai/avatar/generate", {
         method: "POST",
-        body: {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl()},
+        body: {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), character: tradeAiCtrl.getCharacter()},
       });
       if (d && d.avatar_url) tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label, d.gender);
     } catch {}
@@ -767,6 +767,57 @@ function wireAiCompanion() {
   }
   if ($("#tradeSwapAvatarBtn")) $("#tradeSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
   if ($("#fsSwapAvatarBtn")) $("#fsSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
+
+  // ---- custom character modal
+  (function initCharacterModal() {
+    const modal = $("#characterModal");
+    if (!modal) return;
+    const descEl = $("#characterDesc");
+    const statusEl = $("#characterStatus");
+    const btnIds = ["#characterApplyBtn", "#characterRandomBtn", "#characterResetBtn"];
+    function setBusy(busy, msg) {
+      btnIds.forEach((id) => { if ($(id)) $(id).disabled = busy; });
+      statusEl.textContent = msg || "";
+    }
+    function open() {
+      descEl.value = tradeAiCtrl.getCharacter() || "";
+      setBusy(false, "");
+      modal.classList.remove("hidden");
+      descEl.focus();
+    }
+    function close() { modal.classList.add("hidden"); }
+    async function generate(mode) {
+      const text = descEl.value.trim();
+      let body;
+      if (mode === "reset") {
+        tradeAiCtrl.setCharacter("");
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl()};
+      } else if (mode === "random" || !text) {
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), random_character: true};
+      } else {
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), character: text};
+      }
+      setBusy(true, "角色生成中，約 3 秒…");
+      try {
+        const d = await api("/api/ai/avatar/generate", {method: "POST", body});
+        if (d && d.avatar_url) {
+          if (mode !== "reset") tradeAiCtrl.setCharacter(d.character || text);
+          tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label, d.gender);
+          close();
+        } else {
+          setBusy(false, "生成失敗，請再試一次");
+        }
+      } catch {
+        setBusy(false, "生成失敗，請再試一次");
+      }
+    }
+    ["#tradeCharBtn", "#fsCharBtn"].forEach((id) => { if ($(id)) $(id).addEventListener("click", open); });
+    $("#characterCancelBtn").addEventListener("click", close);
+    $("#characterApplyBtn").addEventListener("click", () => generate("apply"));
+    $("#characterRandomBtn").addEventListener("click", () => generate("random"));
+    $("#characterResetBtn").addEventListener("click", () => generate("reset"));
+    modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+  })();
 
   const comicBook = {panels: [], index: 0, loadingMap: {}};
 

@@ -119,6 +119,16 @@
       return currentAvatarUrl === "/static/images/advisor/idle.jpg";
     }
 
+    function getCharacter() {
+      try { return localStorage.getItem("simComicCharacter") || ""; } catch { return ""; }
+    }
+    function setCharacter(desc) {
+      try {
+        if (desc) localStorage.setItem("simComicCharacter", desc);
+        else localStorage.removeItem("simComicCharacter");
+      } catch {}
+    }
+
     function setAvatarUrl(url, label, gender) {
       if (!url) return;
       currentAvatarUrl = url;
@@ -176,7 +186,7 @@
       fetch("/api/ai/scene/generate", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl}),
+        body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter()}),
       })
         .then((r) => r.ok ? r.json() : null)
         .then((d) => {
@@ -507,7 +517,7 @@
         beatImgPromises[idx] = fetch("/api/ai/scene/generate", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({scene_prompt: sp, gender: "female", exclude_url: currentAvatarUrl}),
+          body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter()}),
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
@@ -802,6 +812,8 @@
       clearPendingDraft,
       startListening,
       setAvatarUrl,
+      getCharacter,
+      setCharacter,
       getAvatarUrl: () => currentAvatarUrl,
       getGender: () => currentGender,
       setComicBubble,

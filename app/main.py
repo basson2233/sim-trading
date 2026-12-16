@@ -594,11 +594,14 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     class AvatarGenIn(BaseModel):
         style_prompt: Optional[str] = ""
         exclude_url: Optional[str] = ""
+        character: Optional[str] = ""
+        random_character: Optional[bool] = False
 
     class SceneGenIn(BaseModel):
         scene_prompt: str
         gender: Optional[str] = "female"
         exclude_url: Optional[str] = ""
+        character: Optional[str] = ""
 
     class ComicStripIn(BaseModel):
         gender: Optional[str] = "female"
@@ -606,7 +609,12 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/ai/avatar/generate")
     def ai_avatar_generate(body: AvatarGenIn):
         """Real-time comic/manga advisor image generation (pre-auth and post-auth)."""
-        return generate_comic_avatar(style_prompt=body.style_prompt or "", exclude_url=body.exclude_url or "")
+        return generate_comic_avatar(
+            style_prompt=body.style_prompt or "",
+            exclude_url=body.exclude_url or "",
+            character=(body.character or "")[:200],
+            random_character=bool(body.random_character),
+        )
 
     @app.post("/api/ai/scene/generate")
     def ai_scene_generate(body: SceneGenIn):
@@ -615,6 +623,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             scene_prompt=body.scene_prompt,
             gender=body.gender or "female",
             exclude_url=body.exclude_url or "",
+            character=(body.character or "")[:200],
         )
 
     class ComicPageIn(BaseModel):

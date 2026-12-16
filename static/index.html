@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216p">
+<link rel="stylesheet" href="/static/style.css?v=20261216q">
 </head>
 <body>
 <header class="topbar">
@@ -165,6 +165,7 @@
     <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
       <button type="button" id="tradeHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成多頁財商教育漫畫">📖 投資漫畫</button>
+      <button type="button" id="tradeCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
       <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
       <button type="button" id="tradeStopSpeakBtn" class="btn small stop-voice hidden" title="立即停止當前播放中的語音">⏹️ 停止</button>
@@ -211,6 +212,7 @@
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
       <button type="button" id="fsHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成投資教育漫畫">📖 投資漫畫</button>
+      <button type="button" id="fsCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
       <button type="button" id="fsStopSpeakBtn" class="btn small stop-voice hidden" title="立即停止當前播放中的語音">⏹️ 停止語音</button>
       <button type="button" id="fsMuteBtn" class="btn ghost small">🔊 語音開</button>
@@ -284,6 +286,20 @@
   </div>
 </div>
 
+<div id="characterModal" class="modal hidden" style="z-index:9999" role="dialog" aria-modal="true" aria-label="自定義角色">
+  <div class="modal-box">
+    <h2>🎭 自定義顧問角色</h2>
+    <div class="muted" style="font-size:12px;margin-bottom:8px">描述角色的外貌、性格、穿着等特點；留空直接按「AI 隨機決定」，由 AI 幫你抽一個。</div>
+    <textarea id="characterDesc" rows="4" maxlength="120" style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid var(--line);background:#0b0f16;color:inherit" placeholder="例如：戴眼鏡的短髮學姐，穿米色風衣，說話溫柔"></textarea>
+    <div id="characterStatus" class="muted" style="font-size:12px;min-height:18px;margin-top:6px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px">
+      <button type="button" id="characterCancelBtn" class="btn ghost small">取消</button>
+      <button type="button" id="characterResetBtn" class="btn ghost small">還原預設</button>
+      <button type="button" id="characterRandomBtn" class="btn ghost small">🎲 AI 隨機決定</button>
+      <button type="button" id="characterApplyBtn" class="btn small">✨ 生成角色</button>
+    </div>
+  </div>
+</div>
 <div id="aiHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="AI 歷史對話記錄">
   <div class="modal-box history-modal-box">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
@@ -380,8 +396,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216p"></script>
-<script src="/static/app.js?v=20261216p"></script>
+<script src="/static/ai-agent.js?v=20261216q"></script>
+<script src="/static/app.js?v=20261216q"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>

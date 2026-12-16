@@ -307,3 +307,16 @@ def test_ai_history_list_selective_delete_and_clear(feed):
 
 
 
+
+
+def test_custom_and_random_character_avatar(feed):
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    c = TestClient(app, follow_redirects=False)
+    r = c.post("/api/ai/avatar/generate", json={"character": "戴眼镜的短发学姐，穿米色风衣"}).json()
+    assert r["ok"] is True and r["character"].startswith("戴眼镜") and r["gender"] == "female"
+    r2 = c.post("/api/ai/avatar/generate", json={"random_character": True}).json()
+    assert r2["ok"] is True and r2["avatar_url"]
+    from app.comic_avatar import _build_comic_prompt, _character_gender
+    assert "戴眼镜的短发学姐" in _build_comic_prompt("", character="戴眼镜的短发学姐")
+    assert _character_gender("温和的男导师") == "male"
+    assert c.post("/api/ai/scene/generate", json={"scene_prompt": "x", "character": "短发学姐"}).json()["ok"] is True

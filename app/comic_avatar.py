@@ -78,9 +78,43 @@ def _pick_preset(style_prompt: str, exclude_url: str = "", gender_hint: str = ""
     return candidates[secrets.randbelow(len(candidates))]
 
 
-def _build_comic_prompt(style_prompt: str, gender: str = "female") -> str:
+RANDOM_CHARACTERS = [
+    "活力短发女生，穿浅蓝衬衫和米色西装背心，笑容明亮，像刚入职的年轻理财顾问",
+    "戴细框眼镜的知性长发女生，穿深绿色针织外套，气质温柔沉稳",
+    "高马尾运动系女生，穿白色卫衣配轻便西装外套，充满干劲",
+    "卷发咖啡色眼睛的甜美女生，穿粉色衬衫和灰色半身裙，亲切爱笑",
+    "黑色波波头酷飒女生，穿黑色西装配白T恤，自信干练",
+    "戴耳机的潮流年轻女生，穿oversize牛仔外套，像刚毕业的金融科技新人",
+    "穿和风羽织外套的文艺女生，长发披肩，安静又聪明",
+    "成熟稳重的男性理财导师，穿深灰色西装，戴细框眼镜，温和微笑",
+    "阳光开朗的年轻男生，穿白衬衫卷起袖子，像热情的金融系学长",
+]
+
+_MALE_HINTS = ("男", "他", "大叔", "学长", "先生", "male", "man", "boy", "guy")
+_FEMALE_HINTS = ("女", "她", "姐", "小姐", "female", "woman", "girl", "lady")
+
+
+def pick_random_character() -> str:
+    return RANDOM_CHARACTERS[secrets.randbelow(len(RANDOM_CHARACTERS))]
+
+
+def _character_gender(character: str) -> str:
+    low = (character or "").lower()
+    if any(k in low for k in _FEMALE_HINTS):
+        return "female"
+    if any(k in low for k in _MALE_HINTS):
+        return "male"
+    return "female"
+
+
+def _build_comic_prompt(style_prompt: str, gender: str = "female", character: str = "") -> str:
     base = (style_prompt or "").strip()
-    char_desc = "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
+    character = (character or "").strip()[:200]
+    char_desc = (
+        f"{character}, financial advisor character"
+        if character
+        else "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
+    )
     if not base:
         base = f"{char_desc}, smiling warmly across a sunlit Hong Kong desk overlooking Victoria Harbour and radiant clouds"
     else:
@@ -139,23 +173,32 @@ def _try_live_image_gen(prompt: str, seed: int, width: int = 896, height: int = 
     return None
 
 
-def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "") -> dict[str, Any]:
-    """Generate a real-time 16:9 female Makoto Shinkai comic advisor image."""
+def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "", character: str = "",
+                          random_character: bool = False) -> dict[str, Any]:
+    """Generate a real-time 16:9 Makoto Shinkai comic advisor image.
+
+    `character` = user-written character traits; `random_character` = let AI pick one at random.
+    Without either, the default young female mentor is used.
+    """
     seed = secrets.randbelow(999_999) + 1
-    gender = "female"
-    full_prompt = _build_comic_prompt(style_prompt, gender=gender)
+    character = (character or "").strip()
+    if not character and random_character:
+        character = pick_random_character()
+    gender = _character_gender(character) if character else "female"
+    full_prompt = _build_comic_prompt(style_prompt, gender=gender, character=character)
     live = _try_live_image_gen(full_prompt, seed)
     if live:
         img_bytes, ctype = live
         token = f"c{secrets.token_hex(8)}"
-        label = (style_prompt or "新海誠風・維港女顧問").strip()[:28]
+        label = (character or style_prompt or "新海誠風・維港女顧問").strip()[:28]
         _cache_put(token, img_bytes, ctype, label)
         return {
             "ok": True,
             "avatar_url": f"/api/ai/avatar-image/{token}",
             "source": "live-ai",
             "style_label": f"即時漫畫・{label}",
-            "gender": "female",
+            "gender": gender,
+            "character": character,
             "seed": seed,
         }
 
@@ -165,18 +208,19 @@ def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "") -> dict
         "avatar_url": preset["url"],
         "source": "preset-comic",
         "style_label": preset["label"],
+        "character": character,
         "gender": "female",
         "seed": seed,
     }
 
 
-def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url: str = "") -> dict[str, Any]:
+def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url: str = "", character: str = "") -> dict[str, Any]:
     """Generate a dynamic story-driven comic scene matching the current conversation plot/action/location."""
     seed = secrets.randbelow(999_999) + 1
     clean_scene = (scene_prompt or "").strip()
     if not clean_scene:
         clean_scene = "leaning forward enthusiastically at a Hong Kong trading desk holding a glowing financial tablet"
-    full_prompt = _build_comic_prompt(clean_scene, gender=gender)
+    full_prompt = _build_comic_prompt(clean_scene, gender=gender, character=character)
     live = _try_live_image_gen(full_prompt, seed, width=1024, height=576, timeout=12)
     if live:
         img_bytes, ctype = live
