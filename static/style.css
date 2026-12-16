@@ -187,6 +187,9 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .ai-avatar-stage{position:relative;width:100%;height:100%}
 .ai-avatar-stage .avatar-frame{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 55ms linear;pointer-events:none;user-select:none}
 .ai-avatar-stage .avatar-frame.active{opacity:1}
+.ai-avatar-stage .avatar-frame.swap-fade{opacity:.35;transition:opacity .25s ease}
+@keyframes comicSpeakPulse{0%,100%{transform:scale(1);filter:brightness(1)}50%{transform:scale(1.018);filter:brightness(1.05)}}
+.ai-avatar-stage .avatar-frame.comic-speaking{animation:comicSpeakPulse 1.1s ease-in-out infinite}
 
 /* ---- Voice Draft Confirmation Bar (No Auto-Send) ---- */
 .ai-voice-confirm{padding:8px 10px;border-top:1px solid var(--accent);background:rgba(59,130,246,.12);display:flex;flex-direction:column;gap:6px;font-size:12px}

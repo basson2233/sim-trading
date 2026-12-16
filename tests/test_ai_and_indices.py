@@ -8,6 +8,7 @@ from app.main import create_app
 @pytest.fixture(autouse=True)
 def _isolate_ai_env(monkeypatch):
     """Keep unit tests deterministic without hitting live local Ollama/Gemini."""
+    monkeypatch.setenv("DISABLE_LIVE_IMAGE_GEN", "1")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("VERTEX_PROJECT", "")
@@ -238,6 +239,13 @@ def test_mcp_rpc_and_guest_order_boundary(feed):
     assert len(story["recent_trades"]) >= 1
     assert len(story["recent_conversations"]) >= 2
     assert any("AAPL" in m["text"] for m in story["recent_conversations"])
+
+    # 5. Real-time comic avatar generation & AI swap command
+    av = guest.post("/api/ai/avatar/generate", json={"style_prompt": "陽光男顧問"}).json()
+    assert av["ok"] is True
+    assert "comic_male.jpg" in av["avatar_url"]
+    swap = guest.post("/api/ai/register-assist", json={"message": "幫我換一張港漫風格的圖"}).json()
+    assert swap.get("avatar_url") and "comic_hk.jpg" in swap["avatar_url"]
 
 
 

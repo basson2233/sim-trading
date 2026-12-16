@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216e">
+<link rel="stylesheet" href="/static/style.css?v=20261216g">
 </head>
 <body>
 <header class="topbar">
@@ -158,6 +158,7 @@
       <div class="ai-head-sub" id="aiModeStatus">檢查 AI 連接狀態中…</div>
     </div>
     <div style="display:flex;gap:4px">
+      <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
       <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
       <button type="button" id="tradeAiMute" class="btn ghost small">🔊 語音開</button>
     </div>
@@ -200,6 +201,7 @@
     </div>
     <div class="ai-fs-hud-group">
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
+      <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
       <button type="button" id="fsMuteBtn" class="btn ghost small">🔊 語音開</button>
       <button type="button" id="fsExitBtn" class="btn small">✕ 退出全屏 (Esc)</button>
     </div>
@@ -321,8 +323,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261216e"></script>
-<script src="/static/app.js?v=20261216e"></script>
+<script src="/static/ai-agent.js?v=20261216g"></script>
+<script src="/static/app.js?v=20261216g"></script>
 <script src="/static/curriculum.js?v=20261027d"></script>
 </body>
 </html>

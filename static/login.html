@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261216f">
+<link rel="stylesheet" href="/static/style.css?v=20261216g">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -22,10 +22,13 @@
     <div id="authAiPanel" class="ai-sidebar hidden" style="position:static">
       <div class="ai-head">
         <div>
-          <div class="ai-head-title">Evelyn · AI 客戶經理</div>
-          <div class="ai-head-sub">待命靜止・說話時嘴部動態・語音先確認再發送</div>
+          <div class="ai-head-title">Evelyn · AI 漫畫客戶經理</div>
+          <div class="ai-head-sub">註冊即時生成漫畫形象・隨時可叫 AI 換一張圖</div>
         </div>
-        <button type="button" id="authAiMute" class="btn ghost small">🔊 語音開</button>
+        <div style="display:flex;gap:4px">
+          <button type="button" id="authSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換一張</button>
+          <button type="button" id="authAiMute" class="btn ghost small">🔊 語音開</button>
+        </div>
       </div>
       <div class="ai-video-wrap">
         <div id="authAvatarStage" class="ai-avatar-stage"></div>
@@ -83,7 +86,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261216f"></script>
+<script src="/static/ai-agent.js?v=20261216g"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -192,6 +195,9 @@ async function sendAiRegQuery(text) {
       body: JSON.stringify({message: text, history: histToSend})
     });
     const data = await res.json();
+    if (data.avatar_url) {
+      aiCtrl.setAvatarUrl(data.avatar_url, data.avatar_label);
+    }
     if (data.prefill) {
       if (data.prefill.username) $("#rUsername").value = data.prefill.username;
       if (data.prefill.email) $("#rEmail").value = data.prefill.email;
@@ -208,6 +214,29 @@ async function sendAiRegQuery(text) {
   }
 }
 
+let regAvatarBootstrapped = false;
+
+async function generateNewRegComicAvatar(stylePrompt) {
+  const swapBtn = $("#authSwapAvatarBtn");
+  if (swapBtn) { swapBtn.disabled = true; swapBtn.textContent = "🎨 生成中…"; }
+  const badge = $("#authAiBadge");
+  if (badge) badge.textContent = "🎨 即時生成專屬漫畫形象…";
+  try {
+    const r = await fetch("/api/ai/avatar/generate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({style_prompt: stylePrompt || "", exclude_url: aiCtrl.getAvatarUrl()}),
+    });
+    const d = await r.json();
+    if (d && d.avatar_url) {
+      aiCtrl.setAvatarUrl(d.avatar_url, d.style_label);
+    }
+  } catch {}
+  finally {
+    if (swapBtn) { swapBtn.disabled = false; swapBtn.textContent = "🎨 換一張"; }
+  }
+}
+
 function setAiMode(open) {
   aiOpen = open;
   $("#authBox").classList.toggle("ai-open", open);
@@ -218,13 +247,20 @@ function setAiMode(open) {
   if (open) {
     isReg = true;
     applyAuthMode();
-    aiCtrl.speak("嗨，歡迎！我是您的客戶經理 Evelyn，您可以點擊麥克風說話，或在右側輸入用戶名與密碼完成開戶。", "speaking");
+    if (!regAvatarBootstrapped) {
+      regAvatarBootstrapped = true;
+      generateNewRegComicAvatar("");
+    }
+    aiCtrl.speak("嗨，歡迎！我是您的漫畫風格客戶經理 Evelyn，您可以隨時叫我換一張漫畫形象，或在右側輸入電郵與密碼完成開戶。", "speaking");
   } else {
     aiCtrl.stopSpeak();
   }
 }
 
 $("#aiModeBtn").addEventListener("click", () => setAiMode(!aiOpen));
+if ($("#authSwapAvatarBtn")) {
+  $("#authSwapAvatarBtn").addEventListener("click", () => generateNewRegComicAvatar(""));
+}
 document.querySelectorAll("[data-ai-prompt]").forEach((btn) => {
   btn.addEventListener("click", () => sendAiRegQuery(btn.getAttribute("data-ai-prompt")));
 });

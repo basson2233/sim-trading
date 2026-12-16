@@ -17,13 +17,25 @@
 
   const LIP_SEQUENCE = ["talk1", "talk2", "talk1", "idle", "talk2", "talk1"];
 
-  function mountAvatarFrames(stageEl) {
+  const DEFAULT_COMIC_URL = "/static/images/advisor/comic_default.jpg";
+
+  function getSavedAvatarUrl() {
+    try {
+      return localStorage.getItem("simComicAvatarUrl") || DEFAULT_COMIC_URL;
+    } catch {
+      return DEFAULT_COMIC_URL;
+    }
+  }
+
+  function mountAvatarFrames(stageEl, initialUrl) {
     if (!stageEl) return null;
+    const src = initialUrl || DEFAULT_COMIC_URL;
     stageEl.innerHTML =
-      `<img class="avatar-frame active" data-frame="idle" src="/static/images/advisor/idle.jpg" alt="AI 客戶經理">` +
+      `<img class="avatar-frame active" data-frame="idle" src="${src}" alt="AI 漫畫客戶經理">` +
       `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
       `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">`;
     return {
+      stageEl,
       idle: stageEl.querySelector('[data-frame="idle"]'),
       talk1: stageEl.querySelector('[data-frame="talk1"]'),
       talk2: stageEl.querySelector('[data-frame="talk2"]'),
@@ -31,7 +43,8 @@
   }
 
   function createAiAdvisorController(opts) {
-    const stages = (opts.stageEls || []).map(mountAvatarFrames).filter(Boolean);
+    let currentAvatarUrl = getSavedAvatarUrl();
+    const stages = (opts.stageEls || []).map((el) => mountAvatarFrames(el, currentAvatarUrl)).filter(Boolean);
     const badgeEls = (opts.badgeEls || []).filter(Boolean);
     const chatEl = opts.chatEl;
     const subtitleEl = opts.subtitleEl;
@@ -59,9 +72,35 @@
     let ttsAbort = null;
     let mossAvailable = null; // null = check once on first speak or via /api/ai/status
 
+    function isRealisticAvatar() {
+      return currentAvatarUrl === "/static/images/advisor/idle.jpg";
+    }
+
+    function setAvatarUrl(url, label) {
+      if (!url) return;
+      currentAvatarUrl = url;
+      try { localStorage.setItem("simComicAvatarUrl", url); } catch {}
+      stages.forEach((s) => {
+        if (!s || !s.idle) return;
+        s.idle.classList.add("swap-fade");
+        s.idle.src = url;
+        s.idle.onload = () => s.idle.classList.remove("swap-fade");
+        setTimeout(() => s.idle.classList.remove("swap-fade"), 450);
+      });
+      if (label) {
+        badgeEls.forEach((el) => { el.textContent = "🎨 " + label; });
+      }
+    }
+
     function showFrame(frameName) {
       stages.forEach((s) => {
         if (!s) return;
+        if (!isRealisticAvatar()) {
+          s.idle.classList.add("active");
+          s.talk1.classList.remove("active");
+          s.talk2.classList.remove("active");
+          return;
+        }
         s.idle.classList.toggle("active", frameName === "idle");
         s.talk1.classList.toggle("active", frameName === "talk1");
         s.talk2.classList.toggle("active", frameName === "talk2");
@@ -70,6 +109,10 @@
 
     function startLipSync() {
       stopLipSync();
+      if (!isRealisticAvatar()) {
+        stages.forEach((s) => s && s.idle && s.idle.classList.add("comic-speaking"));
+        return;
+      }
       lipStep = 0;
       lipTimer = setInterval(() => {
         const frame = LIP_SEQUENCE[lipStep % LIP_SEQUENCE.length];
@@ -87,6 +130,7 @@
         clearTimeout(fallbackSpeakTimer);
         fallbackSpeakTimer = null;
       }
+      stages.forEach((s) => s && s.idle && s.idle.classList.remove("comic-speaking"));
       showFrame("idle");
     }
 
@@ -459,6 +503,8 @@
       setPendingDraft,
       clearPendingDraft,
       startListening,
+      setAvatarUrl,
+      getAvatarUrl: () => currentAvatarUrl,
     };
   }
 

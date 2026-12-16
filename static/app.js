@@ -676,6 +676,9 @@ async function sendTradeAiMessage(text) {
   tradeAiHistory.push({role: "user", text});
   try {
     const res = await api("/api/ai/chat", {method: "POST", body: {message: text, history: histToSend}});
+    if (res.avatar_url) {
+      tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label);
+    }
     const reply = res.reply || "已處理您的請求。";
     tradeAiHistory.push({role: "assistant", text: reply});
     if (tradeAiHistory.length > 12) tradeAiHistory = tradeAiHistory.slice(-12);
@@ -729,6 +732,21 @@ function wireAiCompanion() {
   if ($("#aiFsTopBtn")) $("#aiFsTopBtn").addEventListener("click", () => setAiFullscreen(!aiFullscreenOn));
   if ($("#tradeAiFsBtn")) $("#tradeAiFsBtn").addEventListener("click", () => setAiFullscreen(true));
   if ($("#fsExitBtn")) $("#fsExitBtn").addEventListener("click", () => setAiFullscreen(false));
+
+  async function swapTradeComicAvatar() {
+    const btns = [$("#tradeSwapAvatarBtn"), $("#fsSwapAvatarBtn")].filter(Boolean);
+    btns.forEach((b) => { b.disabled = true; });
+    try {
+      const d = await api("/api/ai/avatar/generate", {
+        method: "POST",
+        body: {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl()},
+      });
+      if (d && d.avatar_url) tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label);
+    } catch {}
+    finally { btns.forEach((b) => { b.disabled = false; }); }
+  }
+  if ($("#tradeSwapAvatarBtn")) $("#tradeSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
+  if ($("#fsSwapAvatarBtn")) $("#fsSwapAvatarBtn").addEventListener("click", swapTradeComicAvatar);
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";

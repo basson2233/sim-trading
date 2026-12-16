@@ -451,6 +451,19 @@ OPENAI_TRADING_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "change_advisor_avatar",
+            "description": "即時生成或更換客戶經理的漫畫風格形象圖片。當用戶說「換一張圖」「換個風格」「換個男顧問」「換成賽博朋克/港漫/日系漫畫」時務必調用此工具！",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style_prompt": {"type": "string", "description": "用戶想要的漫畫風格或角色描述，例如：賽博朋克夜維港女顧問、陽光男顧問、熱血港漫馬尾導師"},
+                },
+            },
+        },
+    },
 ]
 
 OPENAI_REGISTER_TOOLS = [
@@ -499,6 +512,19 @@ OPENAI_REGISTER_TOOLS = [
                 "properties": {
                     "symbol": {"type": "string", "description": "美股代號（可選），例如 NVDA, AAPL, TSLA"},
                     "query": {"type": "string", "description": "新聞關鍵字（可選），例如 Nvidia, Apple, US stock market"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "change_advisor_avatar",
+            "description": "即時生成或更換客戶經理的漫畫風格形象圖片。當用戶說「換一張圖」「換個風格」「換個男顧問」「換成賽博朋克/港漫/日系漫畫」時務必調用此工具！",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style_prompt": {"type": "string", "description": "用戶想要的漫畫風格或角色描述，例如：賽博朋克夜維港女顧問、陽光男顧問、熱血港漫馬尾導師"},
                 },
             },
         },
@@ -588,6 +614,11 @@ def _execute_tool(
             except Exception:
                 pass
         return fetch_stock_news(symbol=raw_sym, query=raw_q), False
+
+    if name == "change_advisor_avatar":
+        from .comic_avatar import generate_comic_avatar
+        style_prompt = str(args.get("style_prompt") or "").strip()
+        return generate_comic_avatar(style_prompt=style_prompt), False
 
     if name == "get_stock_quote":
         raw_sym = str(args.get("symbol") or "AAPL").strip().upper()
@@ -940,7 +971,7 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     hist_block = _format_history(history)
     reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
 
-    def _make_reg_exec(prefill_box: dict[str, str]):
+    def _make_reg_exec(prefill_box: dict[str, str], avatar_box: dict[str, str]):
         def _exec(fn_name: str, fn_args: dict) -> dict:
             if fn_name == "prefill_registration":
                 u = str(fn_args.get("username") or "Alex_HKU").strip()
@@ -948,6 +979,12 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
                 prefill_box["username"] = u
                 prefill_box["email"] = em
                 return {"ok": True, "prefilled": prefill_box}
+            if fn_name == "change_advisor_avatar":
+                from .comic_avatar import generate_comic_avatar
+                res = generate_comic_avatar(style_prompt=str(fn_args.get("style_prompt") or ""))
+                avatar_box["avatar_url"] = res["avatar_url"]
+                avatar_box["avatar_label"] = res["style_label"]
+                return res
             if feed is not None:
                 out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
                 return out
@@ -956,22 +993,27 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
 
     if deepseek_cfg["enabled"]:
         prefill_box: dict[str, str] = {}
+        avatar_box: dict[str, str] = {}
         reply_raw, _ = _run_openai_compat_loop(
             system_prompt=reg_system_prompt,
             user_prompt=reg_user_prompt,
             tools=OPENAI_REGISTER_TOOLS,
-            tool_executor=_make_reg_exec(prefill_box),
+            tool_executor=_make_reg_exec(prefill_box, avatar_box),
             cfg=deepseek_cfg,
         )
         if reply_raw:
             reply, suggestions = _extract_suggestions(reply_raw)
-            return {
+            out_reg: dict[str, Any] = {
                 "reply": reply,
-                "action": "analyzing" if prefill_box else "speaking",
+                "action": "analyzing" if (prefill_box or avatar_box) else "speaking",
                 "prefill": prefill_box,
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "suggestions": suggestions,
             }
+            if avatar_box:
+                out_reg["avatar_url"] = avatar_box["avatar_url"]
+                out_reg["avatar_label"] = avatar_box["avatar_label"]
+            return out_reg
 
     if vertex_cfg["enabled"]:
         ep = _vertex_endpoint_and_headers(vertex_cfg)
@@ -1041,8 +1083,20 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
                 "suggestions": suggestions,
             }
 
-    # Offline fallback for registration page (also answers live stock quote queries!)
+    # Offline fallback for registration page (also answers live stock quote queries & avatar swap!)
     lower = text.lower()
+    if any(k in lower for k in ("換圖", "换图", "換一張", "换一张", "換個圖", "换个图", "換頭像", "换头像", "換形象", "换形象", "漫畫風", "漫画风", "換風格", "换风格")):
+        from .comic_avatar import generate_comic_avatar
+        av = generate_comic_avatar(style_prompt=text)
+        return {
+            "reply": f"沒問題！已經為您即時切換成「{av['style_label']}」漫畫形象，還喜歡這張嗎？不滿意可以隨時再讓我換一張喔！",
+            "action": "analyzing",
+            "prefill": {},
+            "avatar_url": av["avatar_url"],
+            "avatar_label": av["style_label"],
+            "ai_mode": "local-fallback",
+            "suggestions": ["再換一張漫畫圖", "換個陽光男顧問", "幫我預填開戶表單"],
+        }
     mentioned = _find_mentioned_symbols(text)
     if feed is not None and mentioned and any(k in lower for k in ("股價", "股价", "多少錢", "多少钱", "價格", "价格", "怎麼樣", "怎么样", "如何", "報價", "报价")):
         sym = mentioned[0]
@@ -1120,12 +1174,16 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             ensure_ascii=False,
         )
         portfolio_updated = False
+        avatar_box: dict[str, str] = {}
 
         def _ds_exec(fn_name: str, fn_args: dict) -> dict:
             nonlocal portfolio_updated
             out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
             if updated:
                 portfolio_updated = True
+            if fn_name == "change_advisor_avatar" and isinstance(out, dict) and out.get("avatar_url"):
+                avatar_box["avatar_url"] = out["avatar_url"]
+                avatar_box["avatar_label"] = out.get("style_label", "")
             return out
 
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1157,15 +1215,19 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             reply, suggestions = _extract_suggestions(reply_raw)
             pf_after = engine.portfolio(username)
             risk_warn, _, _ = _assess_concentration(pf_after)
-            return {
+            out_chat: dict[str, Any] = {
                 "reply": reply,
-                "action": "warning" if risk_warn else ("analyzing" if portfolio_updated else "speaking"),
+                "action": "warning" if risk_warn else ("analyzing" if (portfolio_updated or avatar_box) else "speaking"),
                 "is_risk_warning": risk_warn,
                 "portfolio_updated": portfolio_updated,
                 "ai_mode": f"deepseek:{deepseek_cfg['model']}",
                 "tools_used": tools_used,
                 "suggestions": suggestions,
             }
+            if avatar_box:
+                out_chat["avatar_url"] = avatar_box["avatar_url"]
+                out_chat["avatar_label"] = avatar_box["avatar_label"]
+            return out_chat
 
     # 0b. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
     vertex_cfg = get_vertex_config()

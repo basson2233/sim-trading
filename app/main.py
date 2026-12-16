@@ -21,6 +21,7 @@ from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
 from .ai_agent import fetch_us_indices, get_ai_status, handle_advisor_chat, handle_register_assist, synthesize_moss_tts
+from .comic_avatar import generate_comic_avatar, get_cached_avatar
 from .cloud_store import (
     download_sqlite_from_gcs,
     ensure_chat_schema,
@@ -490,6 +491,24 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             raise HTTPException(status_code=503, detail="MOSS-TTS-Nano 未配置或暫時無法連接")
         audio_bytes, media_type = result
         return Response(content=audio_bytes, media_type=media_type)
+
+    class AvatarGenIn(BaseModel):
+        style_prompt: Optional[str] = ""
+        exclude_url: Optional[str] = ""
+
+    @app.post("/api/ai/avatar/generate")
+    def ai_avatar_generate(body: AvatarGenIn):
+        """Real-time comic/manga advisor image generation (pre-auth and post-auth)."""
+        return generate_comic_avatar(style_prompt=body.style_prompt or "", exclude_url=body.exclude_url or "")
+
+    @app.get("/api/ai/avatar-image/{token}")
+    def ai_avatar_image(token: str):
+        """Serve cached live-generated comic avatar from same-origin ('self') to keep CSP strict."""
+        item = get_cached_avatar(token)
+        if not item:
+            return FileResponse(STATIC / "images" / "advisor" / "comic_default.jpg", media_type="image/jpeg")
+        data, ctype = item
+        return Response(content=data, media_type=ctype, headers={"Cache-Control": "public, max-age=3600"})
 
     @app.post("/api/ai/register-assist")
     def ai_register_assist(body: AiChatIn):

@@ -32,6 +32,7 @@ PUBLIC_TOOL_NAMES = {
     "get_stock_quote",
     "get_market_indices",
     "get_stock_news",
+    "change_advisor_avatar",
 }
 
 # Tools that strictly require a registered & logged-in account
