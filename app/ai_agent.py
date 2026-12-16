@@ -188,17 +188,24 @@ def synthesize_google_tts(text: str, gender: str = "female") -> tuple[bytes, str
 
 
 def synthesize_siliconflow_moss_tts(text: str) -> tuple[bytes, str] | None:
-    """Synthesize natural young female Chinese speech via OpenMOSS `fnlp/MOSS-TTSD-v0.5` on SiliconFlow."""
+    """Synthesize natural young female Cantonese speech via SiliconFlow (CosyVoice2 Cantonese or MOSS-TTSD)."""
     sf_key = (os.environ.get("SILICONFLOW_API_KEY") or "").strip()
     if not sf_key or (os.environ.get("SILICONFLOW_TTS_ENABLED", "1").strip() == "0"):
         return None
     clean = (text or "").strip()[:300]
     if not clean:
         return None
-    model = (os.environ.get("SILICONFLOW_TTS_MODEL") or "fnlp/MOSS-TTSD-v0.5").strip()
-    voice = (os.environ.get("SILICONFLOW_TTS_VOICE") or f"{model}:anna").strip()
+    model = (os.environ.get("SILICONFLOW_TTS_MODEL") or "FunAudioLLM/CosyVoice2-0.5B").strip()
+    default_voice = f"{model}:diana"
+    voice = (os.environ.get("SILICONFLOW_TTS_VOICE") or default_voice).strip()
+    if ":" in voice and not voice.startswith(f"{model}:"):
+        voice = f"{model}:{voice.split(':')[-1]}"
     base_url = (os.environ.get("SILICONFLOW_BASE_URL") or "https://api.siliconflow.cn").strip().rstrip("/")
-    spoken_input = clean if clean.startswith("[S1]") else f"[S1]{clean}"
+    if "cosyvoice" in model.lower():
+        style_prompt = (os.environ.get("SILICONFLOW_TTS_PROMPT") or "用自然親切的香港粵語說這句話").strip()
+        spoken_input = f"{style_prompt}<|endofprompt|>{clean}" if style_prompt else clean
+    else:
+        spoken_input = clean if clean.startswith("[S1]") else f"[S1]{clean}"
     payload = {
         "model": model,
         "input": spoken_input,
@@ -217,20 +224,20 @@ def synthesize_siliconflow_moss_tts(text: str) -> tuple[bytes, str] | None:
             if not ctype.startswith("audio/"):
                 ctype = "audio/mpeg"
             return resp.content, ctype
-        log.warning("SiliconFlow MOSS TTS HTTP %s: %s", resp.status_code, (resp.text or "")[:200])
+        log.warning("SiliconFlow TTS HTTP %s: %s", resp.status_code, (resp.text or "")[:200])
     except Exception as exc:
-        log.warning("SiliconFlow MOSS TTS error: %s", exc)
+        log.warning("SiliconFlow TTS error: %s", exc)
     return None
 
 
 def synthesize_moss_tts(text: str, gender: str = "female") -> tuple[bytes, str] | None:
-    """Synthesize speech: Hong Kong Cantonese Google Cloud TTS -> SiliconFlow MOSS -> legacy MOSS."""
-    g_res = synthesize_google_tts(text, gender="female")
-    if g_res is not None:
-        return g_res
+    """Synthesize speech: SiliconFlow (CosyVoice2 Cantonese / MOSS-TTSD) -> Google Cloud TTS -> legacy MOSS."""
     sf_res = synthesize_siliconflow_moss_tts(text)
     if sf_res is not None:
         return sf_res
+    g_res = synthesize_google_tts(text, gender="female")
+    if g_res is not None:
+        return g_res
     cfg = get_moss_config()
     if not cfg["enabled"]:
         return None
@@ -285,16 +292,16 @@ def get_ai_status() -> dict:
         model = "local-fallback"
         llm_label = "本地指令引擎"
 
-    g_tts = is_google_tts_enabled()
     sf_tts = bool((os.environ.get("SILICONFLOW_API_KEY") or "").strip()) and (os.environ.get("SILICONFLOW_TTS_ENABLED", "1").strip() != "0")
-    if g_tts:
+    g_tts = is_google_tts_enabled()
+    if sf_tts:
+        tts_connected = True
+        tts_model = os.environ.get("SILICONFLOW_TTS_MODEL") or "FunAudioLLM/CosyVoice2-0.5B"
+        tts_label = "SiliconFlow 粵語女聲 (CosyVoice2)" if "cosyvoice" in tts_model.lower() else f"SiliconFlow ({tts_model})"
+    elif g_tts:
         tts_connected = True
         tts_model = "yue-HK-Standard-A"
         tts_label = "Google 粵語女聲 (yue-HK)"
-    elif sf_tts:
-        tts_connected = True
-        tts_model = os.environ.get("SILICONFLOW_TTS_MODEL") or "fnlp/MOSS-TTSD-v0.5"
-        tts_label = "SiliconFlow MOSS-TTSD"
     elif moss["enabled"]:
         tts_connected = True
         tts_model = moss["model"]
