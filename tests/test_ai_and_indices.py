@@ -517,3 +517,116 @@ def test_manga_lesson_pages_and_unified_ai_library_history(feed):
     lib_after = u1.get("/api/me/ai-library").json()
     assert lib_after["counts"]["comic"] == 0 and lib_after["counts"]["lesson"] == 2
 
+
+def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
+    """Verify two-agent pipeline (Agent 1 director plan -> Agent 2 story + long-term investing PPT courseware),
+    fallback story+PPT structure, and distinct scene_mode prompts in comic_avatar."""
+    import json as _json
+    from app.comic_avatar import _build_shinkai_classroom_prompt, _build_shinkai_ppt_prompt, _build_shinkai_story_prompt
+
+    # 1. Verify distinct visual prompt builders per scene_mode
+    story_p = _build_shinkai_story_prompt("midnight dorm desk with glowing laptop")
+    ppt_p = _build_shinkai_ppt_prompt("explaining compounding curve")
+    cls_p = _build_shinkai_classroom_prompt("chalkboard lesson")
+    assert "midnight dorm desk" in story_p and "university classroom" not in story_p
+    assert "presentation screen" in ppt_p
+    assert "university classroom" in cls_p
+
+    # 2. Offline fallback still outputs director_note, real-life story pages, and PPT slides
+    c = _authed_client(feed)
+    fb = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    assert fb["director_note"]
+    assert any(p["mode"] == "story" for p in fb["pages"])
+    ppt_pages = [p for p in fb["pages"] if p["mode"] == "ppt"]
+    assert len(ppt_pages) >= 2 and len(ppt_pages[0]["ppt_slide"]["bullets"]) >= 2
+
+    # 3. Verify Two-Agent orchestration (Agent 1 call -> Agent 2 call receives Agent 1 blueprint)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+
+    recorded_calls = []
+    agent1_payload = {
+        "level": 2,
+        "director_note": "先从凌晨宿舍看盘焦虑切入，再用两页PPT讲清长期复利与跨行业配置。",
+        "long_term_concept": "留在市场里的时间与跨行业低相关性",
+        "lesson_title": "别在深夜盯K线：用长期配置睡个好觉",
+        "outline": [
+            {"page": 1, "mode": "story", "location": "港大宿舍・深夜", "beat": "盯盘睡不着"},
+            {"page": 2, "mode": "ppt", "location": "理财导师研讨室·投影幕", "slide_focus": "复利与择时对比"},
+            {"page": 3, "mode": "story", "location": "维港黄昏步道", "beat": "豁然开朗去下单"},
+        ],
+    }
+    agent2_payload = {
+        "title": "别在深夜盯K线：用长期配置睡个好觉",
+        "pages": [
+            {
+                "mode": "story",
+                "location": "港大宿舍・深夜",
+                "title": "第一步：深夜盯着屏幕睡不着",
+                "dialogue": "半夜两点半还在刷分时图，明天早八课怎么办呀……",
+                "caption": "宿舍灯光昏暗，短线波动放大了每一次情绪起伏。",
+                "key_point": "频繁盯短期价格只会加剧焦虑，对长期收益无益。",
+                "visual_prompt": "late night university dorm room desk lamp glowing laptop",
+            },
+            {
+                "mode": "ppt",
+                "location": "理财导师研讨室・投影幕",
+                "title": "第二步：PPT 拆解时间复利规律",
+                "dialogue": "来看这页 PPT：决定长期收益的是持有时间，不是猜明天涨跌！",
+                "caption": "导师用对比数据说明长期持有的复利威力。",
+                "key_point": "时间站在耐心的分散投资者这一边。",
+                "visual_prompt": "mentor pointing at clean upward line chart on seminar display",
+                "ppt_slide": {
+                    "deck_tag": "Lv.2 基础・长期投资 PPT",
+                    "slide_title": "时间复利 vs 频繁短线折腾",
+                    "metric_left": {"label": "短线追涨杀跌", "value": "易错过大涨日"},
+                    "metric_right": {"label": "核心资产长期拿住", "value": "复利效应滚雪球"},
+                    "bullets": [
+                        "错过十年内涨幅最大的几天，总回报可能腰斩。",
+                        "跨行业搭配 SPY/JNJ 等资产能显著平滑回撤。",
+                        "设定长期买入理由，减少情绪化盘中操作。",
+                    ],
+                },
+            },
+            {
+                "mode": "story",
+                "location": "维港黄昏步道",
+                "title": "第三步：合上电脑走出宿舍",
+                "dialogue": "原来把底仓配好后，睡个安稳觉才是最好的策略！",
+                "caption": "走出研讨室，准备完成小测并挑选 1 只互补长期资产。",
+                "key_point": "小测及格 + 3 选 1 实战建仓。",
+                "visual_prompt": "golden hour Victoria Harbour walkway calm smiling student",
+            },
+        ],
+        "questions": [],
+        "portfolio_summary": "建议建立长期跨行业核心底仓。",
+        "recommendations": [{"symbol": "SPY", "name": "标普500 ETF", "sector": "宽基ETF", "reason": "长期稳健核心底仓"}],
+    }
+
+    class FakeResp:
+        def __init__(self, obj):
+            self.status_code = 200
+            self._obj = obj
+
+        def json(self):
+            return {"choices": [{"message": {"content": _json.dumps(self._obj, ensure_ascii=False)}}]}
+
+    def fake_post(url, **kw):
+        recorded_calls.append(kw.get("json"))
+        if len(recorded_calls) == 1:
+            return FakeResp(agent1_payload)
+        return FakeResp(agent2_payload)
+
+    monkeypatch.setattr("requests.post", fake_post)
+    two_agent_res = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    assert len(recorded_calls) == 2
+    # Agent 2 received Agent 1's blueprint/director_note in its user message
+    agent2_user_msg = recorded_calls[1]["messages"][1]["content"]
+    assert "留在市场里的时间与跨行业低相关性" in agent2_user_msg
+    assert two_agent_res["director_note"] == agent1_payload["director_note"]
+    assert two_agent_res["pages"][0]["mode"] == "story"
+    assert two_agent_res["pages"][0]["location"] == "港大宿舍・深夜"
+    assert two_agent_res["pages"][1]["mode"] == "ppt"
+    assert len(two_agent_res["pages"][1]["ppt_slide"]["bullets"]) == 3
+
+

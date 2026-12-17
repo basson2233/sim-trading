@@ -341,3 +341,19 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .lib-title{font-size:14px;font-weight:700;color:#f8fafc}
 .lib-sub{font-size:12px;line-height:1.4}
 .lib-actions{display:flex;gap:6px;flex-shrink:0}
+
+/* Two-Agent Director Note + Story & Long-Term Investing PPT Hybrid Slide */
+.director-note{background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.38);color:#bfdbfe;border-radius:8px;padding:8px 12px;font-size:12px;line-height:1.5;margin:6px 0}
+.ppt-stage-grid{display:grid;grid-template-columns:1fr 1.15fr;gap:0;background:#0f172a}
+.ppt-anime-side{display:flex;flex-direction:column;border-right:2px solid #334155}
+.ppt-mentor-bubble{padding:10px 14px;background:#1e293b;color:#f8fafc;font-size:13px;font-weight:700;line-height:1.45;border-top:2px solid #334155;flex:1}
+.ppt-slide-card{padding:16px 18px;background:linear-gradient(150deg,#0f172a 0%,#172554 100%);display:flex;flex-direction:column;gap:10px;justify-content:center}
+.ppt-deck-bar{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;color:#7dd3fc;letter-spacing:.04em;border-bottom:1px solid rgba(125,211,252,.25);padding-bottom:6px}
+.ppt-slide-card h3{margin:0;font-size:17px;color:#fff;line-height:1.35}
+.ppt-metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ppt-metric-box{background:rgba(15,23,42,.7);border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:7px 10px;display:flex;flex-direction:column;gap:2px}
+.ppt-metric-box.target{border-color:rgba(34,197,94,.5);background:rgba(22,101,52,.25)}
+.ppt-metric-box span{font-size:11px;color:#94a3b8}
+.ppt-metric-box strong{font-size:12px;color:#f8fafc}
+.ppt-bullets{margin:2px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px;line-height:1.5;color:#e2e8f0}
+@media(max-width:820px){.ppt-stage-grid{grid-template-columns:1fr}.ppt-anime-side{border-right:0;border-bottom:2px solid #334155}}

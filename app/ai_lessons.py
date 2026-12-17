@@ -42,6 +42,14 @@ LEVELS = [
     {"level": 5, "name": "高阶", "topic": "策略体系与宏观视野"},
 ]
 
+_LEVEL_LONG_TERM_CONCEPTS: dict[int, str] = {
+    1: "时间复利与「留在市场里的时间」远胜频繁猜涨跌",
+    2: "跨行业低相关性配置与核心宽基 ETF 底仓",
+    3: "企业护城河、自由现金流与长期内在价值",
+    4: "回撤数学（跌50%需涨100%回本）与定期再平衡纪律",
+    5: "核心-卫星长期资产配置与穿越牛熊周期",
+}
+
 _UNIVERSE_MAP: dict[str, dict[str, Any]] = {u["symbol"]: u for u in UNIVERSE}
 
 # Ordered curated candidates present in UNIVERSE (and FakeFeed test prices) for deterministic fallback
@@ -67,7 +75,7 @@ def ensure_lesson_schema(db: Any) -> None:
         "CREATE TABLE IF NOT EXISTS ai_lessons ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, level INTEGER NOT NULL, "
         "title TEXT NOT NULL, markdown TEXT NOT NULL, comic_title TEXT, created_at TEXT NOT NULL, "
-        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT)"
+        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT)"
     )
     cols = {r[1] for r in db.execute("PRAGMA table_info(ai_lessons)").fetchall()}
     if "quiz_json" not in cols:
@@ -76,6 +84,8 @@ def ensure_lesson_schema(db: Any) -> None:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN quiz_attempt_json TEXT")
     if "pages_json" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN pages_json TEXT")
+    if "director_note" not in cols:
+        db.execute("ALTER TABLE ai_lessons ADD COLUMN director_note TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_lessons_user ON ai_lessons(username, id)")
 
     db.execute(
@@ -388,63 +398,134 @@ def public_ai_quiz(quiz_list: list[dict[str, Any]], attempt: dict[str, Any] | No
 _CN_STEPS = ("第一步", "第二步", "第三步", "第四步", "第五步", "第六步")
 
 
+def _normalize_ppt_slide(raw_slide: Any, fallback_slide: dict[str, Any] | None = None, title: str = "", bullets_fallback: list[str] | None = None) -> dict[str, Any]:
+    fb = fallback_slide or {}
+    if not isinstance(raw_slide, dict):
+        raw_slide = {}
+    deck_tag = str(raw_slide.get("deck_tag") or fb.get("deck_tag") or "长期投资核心课件").strip()[:28]
+    slide_title = str(raw_slide.get("slide_title") or fb.get("slide_title") or title or "长期投资原理").strip()[:48]
+
+    bullets: list[str] = []
+    raw_bullets = raw_slide.get("bullets") if isinstance(raw_slide.get("bullets"), list) else (fb.get("bullets") or bullets_fallback or [])
+    for b in raw_bullets[:4]:
+        txt = str(b or "").strip()
+        if txt:
+            bullets.append(txt[:90])
+    if len(bullets) < 2 and fb.get("bullets"):
+        for b in fb["bullets"]:
+            if b not in bullets and len(bullets) < 3:
+                bullets.append(b)
+
+    out: dict[str, Any] = {
+        "deck_tag": deck_tag,
+        "slide_title": slide_title,
+        "bullets": bullets,
+    }
+    for mkey in ("metric_left", "metric_right"):
+        mval = raw_slide.get(mkey) if isinstance(raw_slide.get(mkey), dict) else fb.get(mkey)
+        if isinstance(mval, dict) and (mval.get("label") or mval.get("value")):
+            out[mkey] = {
+                "label": str(mval.get("label") or "").strip()[:24],
+                "value": str(mval.get("value") or "").strip()[:28],
+            }
+    return out
+
+
 def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict[str, Any] | None) -> list[dict[str, Any]]:
     story = story or {}
     comic = comic or {}
     lv = max(1, min(5, int(level)))
     info = LEVELS[lv - 1]
+    lt_concept = _LEVEL_LONG_TERM_CONCEPTS.get(lv, "长期分散与复利")
     positions = story.get("positions") or []
-    syms = "、".join(str(p.get("symbol")) for p in positions[:5] if p.get("symbol")) or "暂未持仓"
+    held_list = _held_symbols(positions)
+    syms = "、".join(held_list[:5]) or "暂未持仓"
+    main_sym = held_list[0] if held_list else "科技热门股"
     comic_title = str(comic.get("title") or "投资实战课堂").strip()
-    comic_tip = str(comic.get("lesson") or "").strip() or "避免仓位过度集中，学会跨行业均衡配置"
+    comic_tip = str(comic.get("lesson") or "").strip() or "避免追涨杀跌，建立可持有一年以上的理性组合"
     equity = (story.get("total") or {}).get("equity")
     eq_txt = f"{float(equity):,.0f}" if equity is not None else "1,000,000"
 
     raw_pages = [
         {
-            "title": "第一步：回顾漫画重点与账户体检",
-            "dialogue": f"刚才在《{comic_title[:16]}》里，老师指出核心问题就是：{comic_tip[:30]}。",
-            "caption": f"你的模拟账户当前总净值约 {eq_txt} 美元，持仓包括：{syms}。先把账户全景看清楚。",
-            "key_point": "复盘第一步不是盯涨跌，而是看清自己持有什么、风险集中在哪。",
-            "visual_prompt": "university student holding glowing tablet showing portfolio dashboard in sunlit classroom, young female financial mentor pointing warmly at tablet",
+            "mode": "story",
+            "location": "香港大学宿舍・深夜",
+            "title": "第一步：深夜盯盘的焦虑与反思",
+            "dialogue": f"刚看完《{comic_title[:14]}》，老盯着 {main_sym} 的分时跳动，心里反而越看越慌……",
+            "caption": f"晚上美股开盘，宿舍台灯亮着。账户总净值 {eq_txt} 美元（持仓：{syms}）。频繁盯短期波动，常常让人做出追高杀跌的决定。",
+            "key_point": f"回顾：{comic_tip[:55]}",
+            "visual_prompt": "late night Hong Kong university dorm desk bathed in warm desk lamp and soft blue laptop glow, rainy city skyline outside window, student looking thoughtfully at portfolio screen beside notebook and mug",
         },
         {
-            "title": f"第二步：认识 Lv.{lv} 核心主题——{info['topic']}",
-            "dialogue": f"今天这节 Lv.{lv} {info['name']}课，我们聚焦「{info['topic']}」，一步一步拆解！",
-            "caption": f"围绕「{info['topic']}」，理财老师在黑板列出最关键的判断思路，帮你建立清晰投资框架。",
-            "key_point": f"先搞懂买每只股票的逻辑，再决定买多少，做到心里有数。",
-            "visual_prompt": "energetic young female financial mentor writing clear framework steps on green classroom chalkboard with sunbeams streaming through windows",
+            "mode": "story",
+            "location": "校园露天咖啡桌・午后",
+            "title": "第二步：和导师聊透长期投资的起点",
+            "dialogue": "Evelyn 学姐，我是不是买完就忘了，还是每天都该调仓呀？",
+            "caption": f"下午在校园咖啡店碰面，导师指出 Lv.{lv}「{info['topic']}」真正要学的不是猜明天涨跌，而是打造敢拿得住的长期组合。",
+            "key_point": "短期价格像噪音，长期回报来自企业盈利增长与时间复利。",
+            "visual_prompt": "sunlit Hong Kong university outdoor cafe table with iced coffee, young female financial mentor in smart casual navy blazer chatting warmly with university student against lush trees and clouds",
         },
         {
-            "title": "第三步：算清你的仓位与行业相关性",
-            "dialogue": "算算看：单一持股如果超过总资产三成，一次大跌就会让你很难受哦！",
-            "caption": f"检视当前持仓（{syms}）：同板块股票往往同涨同跌，建议把单只股票控制在 15%~30% 以内。",
-            "key_point": "单只股票仓位建议不超过 15%~30%，避免同一赛道风险重复叠加。",
-            "visual_prompt": "mentor standing beside classroom projector showing sector pie chart and risk meter, student leaning forward taking notes",
+            "mode": "ppt",
+            "location": "理财导师研讨室・投影幕",
+            "title": "第三步：PPT 精讲——时间复利与长期逻辑",
+            "dialogue": "来看这页 PPT：为什么历史上真正拉开收益差距的，是「留在市场里的时间」？",
+            "caption": f"结合 Lv.{lv} 核心主题「{lt_concept}」，老师用两栏数据对比了短线频繁折腾与长期持有优质核心资产的复利差异。",
+            "key_point": f"长期核心原则：{lt_concept}",
+            "visual_prompt": "young female financial mentor standing beside glowing minimalist upward compounding chart on seminar presentation screen, pointing clearly with warm expression",
+            "ppt_slide": {
+                "deck_tag": f"Lv.{lv} {info['name']}・长期投资 PPT",
+                "slide_title": f"长期投资的核心引擎：{lt_concept[:26]}",
+                "metric_left": {"label": "当前账户状态", "value": f"{len(held_list)} 只持仓 ({syms[:18]})"},
+                "metric_right": {"label": "长期目标准则", "value": "单票 ≤25% + 核心宽基底仓"},
+                "bullets": [
+                    "频繁买卖会放大择时失误风险，错过少数关键上涨日往往拉低长期复合回报。",
+                    f"检视当前 {main_sym} 等持仓：问自己一句「如果市场关闭两年，我还敢拿着它吗？」",
+                    "把时间当朋友：用宽基 ETF（如 SPY）打底，让整个经济体的盈利增长为你复利。",
+                ],
+            },
         },
         {
-            "title": "第四步：用宽基 ETF 与跨行业龙头打底",
-            "dialogue": "试试用 SPY、QQQ 做稳健底仓，再搭配医疗、金融或必需消费龙头分散风险！",
-            "caption": "宽基 ETF 自带一篮子行业分散效果，搭配不同景气周期的企业，能显著平滑净值回撤。",
-            "key_point": "分散不是换股票名字，而是跨行业、跨资产类别配置。",
-            "visual_prompt": "mentor smiling explaining diversification diagram on illuminated whiteboard overlooking clouds outside large university window",
+            "mode": "ppt",
+            "location": "理财导师研讨室・投影幕",
+            "title": "第四步：PPT 实操——回撤控制与跨行业底仓",
+            "dialogue": "再看下一页 PPT：跌 50% 需要涨 100% 才能回本，所以控制集中度就是保护长期复利！",
+            "caption": f"老师展示回撤非对称数学与行业互补结构：当 {main_sym} 遭遇行业逆风时，低相关的医疗、金融或必需消费能托住净值。",
+            "key_point": "控制单票仓位与跨行业分散，能防止深度回撤打断长期复利节奏。",
+            "visual_prompt": "mentor standing next to presentation screen showing sector balance pie chart and smooth equity curve in bright university studio room",
+            "ppt_slide": {
+                "deck_tag": "长期风控・PPT 课件第 2 页",
+                "slide_title": "保护复利不中断：回撤数学与跨行业均衡",
+                "metric_left": {"label": "若满仓单赛道跌 50%", "value": "需后续涨 +100% 才回本"},
+                "metric_right": {"label": "跨行业均衡配比", "value": "回撤更温和・心态更稳"},
+                "bullets": [
+                    "亏损与回本并不对称：-20% 只需 +25% 回本，但 -50% 必须翻倍（+100%）才能解套。",
+                    "同行业股票高度同涨同跌，用不同生命周期的行业搭配能显著降低净值剧烈震荡。",
+                    "每次调仓前写下一条「长期买入理由」，避免情绪化盘中冲动下单。",
+                ],
+            },
         },
         {
-            "title": "第五步：动手练习与本级升级条件",
-            "dialogue": "课后先做 5 题「小测」，再去「推荐／加成」从 3 只股票里挑 1 只试试优化组合吧！",
-            "caption": "通过本课小测（≥4/5）并在「推荐／加成」买入 1 只推荐美股，即可领取 1% 资金加成并解锁下一轮进阶。",
-            "key_point": "学练结合：小测及格 + 3 选 1 实战买入，才算真正掌握本级内容。",
-            "visual_prompt": "golden hour sunset light flooding classroom, mentor giving encouraging thumbs up while university student smiles confidently with notebook",
+            "mode": "story",
+            "location": "维港黄昏步道・课后行动",
+            "title": "第五步：从今天开始实践长期配置",
+            "dialogue": "懂了！我现在先去做完 5 题「小测」，再挑 1 只不同行业的长期好票打个底仓！",
+            "caption": "夕阳照亮海面，走出研讨室心里踏实了许多。完成本课小测并在「推荐／加成」买入 1 只互补美股，即可领取 1% 资金加成并解锁下一级。",
+            "key_point": "学练结合：小测及格（≥4/5）+ 3 选 1 买入互补长期底仓。",
+            "visual_prompt": "golden hour sunset along Victoria Harbour promenade with towering glowing clouds, university student smiling peacefully holding tablet beside financial mentor",
         },
     ]
     return [
         {
             "page": i + 1,
+            "mode": p["mode"],
+            "location": p["location"],
             "title": p["title"],
             "dialogue": p["dialogue"],
             "caption": p["caption"],
             "key_point": p["key_point"],
             "visual_prompt": p["visual_prompt"],
+            **({"ppt_slide": p["ppt_slide"]} if p.get("ppt_slide") else {}),
             "image_url": "",
             "source": "pending",
         }
@@ -454,9 +535,10 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
 
 def _normalize_lesson_pages(raw_pages: Any, level: int, comic: dict[str, Any] | None, story: dict[str, Any] | None) -> list[dict[str, Any]]:
     fallback = _fallback_lesson_pages(level, comic, story)
+    fb_ppt_pages = [p for p in fallback if p.get("mode") == "ppt"]
     cleaned: list[dict[str, Any]] = []
     if isinstance(raw_pages, list):
-        for idx, p in enumerate(raw_pages[:6]):
+        for p in raw_pages[:6]:
             if not isinstance(p, dict):
                 continue
             title = str(p.get("title") or "").strip()
@@ -464,41 +546,83 @@ def _normalize_lesson_pages(raw_pages: Any, level: int, comic: dict[str, Any] | 
             caption = str(p.get("caption") or "").strip()
             key_point = str(p.get("key_point") or p.get("point") or "").strip()
             visual = str(p.get("visual_prompt") or "").strip()
+            location = str(p.get("location") or "").strip()
             if not (dialogue or caption):
                 continue
+            raw_mode = str(p.get("mode") or "").strip().lower()
+            is_ppt = raw_mode == "ppt" or isinstance(p.get("ppt_slide"), dict)
+            mode = "ppt" if is_ppt else "story"
+
             step_prefix = _CN_STEPS[min(len(cleaned), len(_CN_STEPS) - 1)]
             if not title:
-                title = f"{step_prefix}：核心解析"
+                title = f"{step_prefix}：{'PPT 长期投资精讲' if is_ppt else '真实情景推演'}"
             elif step_prefix not in title and not title.startswith("第"):
                 title = f"{step_prefix}：{title}"
-            cleaned.append({
+
+            entry: dict[str, Any] = {
                 "page": len(cleaned) + 1,
-                "title": title[:40],
+                "mode": mode,
+                "location": (location or ("理财导师研讨室·投影幕" if is_ppt else "校园日常场景"))[:28],
+                "title": title[:44],
                 "dialogue": (dialogue or caption)[:120],
-                "caption": (caption or dialogue)[:160],
-                "key_point": (key_point or caption or dialogue)[:90],
-                "visual_prompt": (visual or f"Makoto Shinkai classroom scene teaching step {len(cleaned) + 1}: {title}")[:220],
+                "caption": (caption or dialogue)[:170],
+                "key_point": (key_point or caption or dialogue)[:95],
+                "visual_prompt": (visual or f"Makoto Shinkai slice-of-life scene for {title}")[:240],
                 "image_url": str(p.get("image_url") or ""),
                 "source": str(p.get("source") or "pending"),
-            })
+            }
+            if is_ppt:
+                fb_slide = fb_ppt_pages[0].get("ppt_slide") if fb_ppt_pages else None
+                entry["ppt_slide"] = _normalize_ppt_slide(
+                    p.get("ppt_slide"),
+                    fallback_slide=fb_slide,
+                    title=title,
+                    bullets_fallback=[entry["caption"], entry["key_point"]],
+                )
+            cleaned.append(entry)
+
     if len(cleaned) < 3:
         return fallback
+
+    # Ensure every textbook blends at least 1 PPT slide page alongside story scenes
+    if not any(p.get("mode") == "ppt" for p in cleaned):
+        target_idx = min(2, len(cleaned) - 1)
+        tp = cleaned[target_idx]
+        tp["mode"] = "ppt"
+        tp["location"] = "理财导师研讨室·投影幕"
+        fb_slide = fb_ppt_pages[0].get("ppt_slide") if fb_ppt_pages else None
+        tp["ppt_slide"] = _normalize_ppt_slide(
+            {},
+            fallback_slide=fb_slide,
+            title=tp["title"],
+            bullets_fallback=[tp["caption"], tp["key_point"]],
+        )
     return cleaned
 
 
-def _pages_to_markdown(title: str, comic_title: str, pages: list[dict[str, Any]]) -> str:
+def _pages_to_markdown(title: str, comic_title: str, pages: list[dict[str, Any]], director_note: str = "") -> str:
     lines = [f"# {title}", ""]
+    if director_note:
+        lines.append(f"> 🧠 **教学策划**：{director_note}")
+        lines.append("")
     if comic_title:
         lines.append(f"> 本课根据你观看的漫画《{comic_title}》生成。")
         lines.append("")
     for p in pages:
-        lines.append(f"## {p['title']}")
+        tag = "📊 PPT 课件" if p.get("mode") == "ppt" else f"🎬 {p.get('location') or '真实情景'}"
+        lines.append(f"## {p['title']}（{tag}）")
         lines.append("")
         if p.get("dialogue"):
-            lines.append(f"💬 **老师讲解**：「{p['dialogue']}」")
+            lines.append(f"💬 **角色对话**：「{p['dialogue']}」")
             lines.append("")
         if p.get("caption"):
             lines.append(p["caption"])
+            lines.append("")
+        slide = p.get("ppt_slide")
+        if isinstance(slide, dict) and slide.get("bullets"):
+            lines.append(f"**📊 {slide.get('slide_title') or '长期投资 PPT 要点'}**：")
+            for b in slide["bullets"]:
+                lines.append(f"- {b}")
             lines.append("")
         if p.get("key_point"):
             lines.append(f"- **本页重点**：{p['key_point']}")
@@ -536,6 +660,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]
     )
     pages_raw = row[8] if len(row) > 8 else None
+    director_note = (row[9] if len(row) > 9 else None) or ""
     lv = max(1, min(5, int(level_raw)))
 
     quiz_list: list[dict[str, Any]] | None = None
@@ -591,6 +716,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         "level_name": LEVELS[lv - 1]["name"],
         "level_topic": LEVELS[lv - 1]["topic"],
         "title": title,
+        "director_note": director_note,
         "markdown": markdown,
         "pages": pages,
         "comic_title": comic_title or "",
@@ -603,7 +729,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
 def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     ensure_lesson_schema(db)
     row = db.execute(
-        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
         "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
         (username,),
     ).fetchone()
@@ -617,13 +743,13 @@ def _get_raw_quiz(db: Any, username: str, lesson_id: int | None = None) -> tuple
     ensure_lesson_schema(db)
     if lesson_id is not None:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
             "FROM ai_lessons WHERE username = ? AND id = ?",
             (username, int(lesson_id)),
         ).fetchone()
     else:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
             "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
             (username,),
         ).fetchone()
@@ -647,13 +773,14 @@ def _save_lesson(
     comic_title: str,
     quiz_list: list[dict[str, Any]],
     pages: list[dict[str, Any]],
+    director_note: str = "",
 ) -> int:
     ensure_lesson_schema(db)
     now = datetime.now(timezone.utc).isoformat()
     # Keep previous lessons so users can revisit past manga textbooks in 生成記錄
     cur = db.execute(
-        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json) "
-        "VALUES (?,?,?,?,?,?,?,NULL,?)",
+        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note) "
+        "VALUES (?,?,?,?,?,?,?,NULL,?,?)",
         (
             username,
             level,
@@ -663,6 +790,7 @@ def _save_lesson(
             now,
             json.dumps(quiz_list, ensure_ascii=False),
             json.dumps(pages, ensure_ascii=False),
+            director_note or "",
         ),
     )
     return int(cur.lastrowid)
@@ -838,7 +966,7 @@ def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) ->
         }
     if kind == "lesson":
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
             "FROM ai_lessons WHERE id = ? AND username = ?",
             (int(item_id), username),
         ).fetchone()
@@ -936,37 +1064,50 @@ def _fallback_lesson(level: int, comic: dict[str, Any], story: dict[str, Any]) -
     return title, md
 
 
-def _llm_lesson(
+def _fallback_director_plan(level: int, comic: dict[str, Any], story: dict[str, Any]) -> dict[str, Any]:
+    lv = max(1, min(5, int(level)))
+    info = LEVELS[lv - 1]
+    lt_concept = _LEVEL_LONG_TERM_CONCEPTS.get(lv, "长期分散与时间复利")
+    held = _held_symbols(story.get("positions"))
+    syms = "、".join(held[:4]) if held else "现金观望中"
+    return {
+        "level": lv,
+        "director_note": f"结合你当前持仓（{syms}）与近期心理状态，本课以真实生活情景引入，并用两页 PPT 重点拆解「{lt_concept}」。",
+        "long_term_concept": lt_concept,
+        "lesson_title": f"Lv.{lv} {info['name']}：{lt_concept[:18]}",
+        "outline": [
+            {"page": 1, "mode": "story", "location": "香港大学宿舍・深夜", "beat": "夜里看美股波动产生短线焦虑"},
+            {"page": 2, "mode": "story", "location": "校园露天咖啡桌・午后", "beat": "和理财导师对话梳理长期投资目标"},
+            {"page": 3, "mode": "ppt", "location": "理财导师研讨室・投影幕", "slide_focus": f"PPT 第1页：{lt_concept}"},
+            {"page": 4, "mode": "ppt", "location": "理财导师研讨室・投影幕", "slide_focus": "PPT 第2页：回撤数学与跨行业长期底仓"},
+            {"page": 5, "mode": "story", "location": "维港黄昏步道・课后行动", "beat": "心态安定下来，去完成小测与3选1建仓"},
+        ],
+    }
+
+
+def _agent1_plan_curriculum_story(
     level_hint: int,
     prev_level: int | None,
     comic: dict[str, Any],
     story: dict[str, Any],
-) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]]] | None:
-    from .ai_agent import get_deepseek_config
-
-    cfg = get_deepseek_config()
-    if not cfg.get("enabled"):
-        return None
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a grounded story + PPT outline."""
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
-    candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
-    levels_desc = "；".join(f"Lv.{l['level']} {l['name']}（{l['topic']}）" for l in LEVELS)
+    levels_desc = "；".join(
+        f"Lv.{l['level']} {l['name']}（{l['topic']} -> 长期重点：{_LEVEL_LONG_TERM_CONCEPTS[l['level']]}）"
+        for l in LEVELS
+    )
     payload = json.dumps(
         {
             "previous_level": prev_level,
             "suggested_level": level_hint,
-            "comic": {
-                "title": comic.get("title"),
-                "lesson": comic.get("lesson"),
-                "pages": [
-                    {"title": p.get("title"), "caption": p.get("caption"), "dialogue": p.get("dialogue")}
-                    for p in (comic.get("panels") or [])[:8]
-                ],
-            },
+            "comic_title": comic.get("title"),
+            "comic_lesson": comic.get("lesson"),
             "total": story.get("total"),
             "positions": positions[:6],
             "held_symbols": sorted(held_set),
-            "candidate_symbols_for_recommendations": candidate_symbols,
             "recent_trades": (story.get("recent_trades") or [])[:6],
             "recent_chats": [
                 {"role": c.get("role"), "text": str(c.get("text") or "")[:80]}
@@ -977,21 +1118,93 @@ def _llm_lesson(
         default=str,
     )
     system = (
-        "你是一位耐心的投资理财漫画教材设计师，为模拟美股交易平台的学生编写「漫画教学分镜课本」、配套小测和持仓选股推荐。全程使用标准普通话（简体中文，不要粤语）。\n"
-        f"课程共 5 个等级，从初阶到高阶：{levels_desc}。\n"
-        "规则：\n"
-        "1. 根据用户之前的等级(previous_level)、真实持仓/交易/对话以及刚看完的漫画内容，决定本课等级。"
-        "一般与之前相同或升一级；只有用户明显已掌握才升级，绝不跳级；第一次学习时按用户实际水平从 Lv.1 或 Lv.2 开始。\n"
-        "2. 用 4～5 页漫画课本分镜(pages)一步一步教用户，标题依次用「第一步：…」「第二步：…」开头，紧扣漫画问题与用户真实股票数字，不要承诺收益。\n"
-        "   每页含：title(标题)、dialogue(课堂角色口语讲解，18~45字)、caption(一步步实操教学与真实持仓举例，35~85字)、key_point(一句本页重点)、visual_prompt(简短英文新海诚大学课堂画面描述)。\n"
-        "3. 根据本课教学内容编写 5 道单选题(questions)，每题 A/B/C/D 四选一、answer 和 explain。\n"
-        "4. 根据用户当前持仓(positions)与资金，从 candidate_symbols_for_recommendations 推荐 3 只未持有的美股(recommendations)，给出中文名、所属行业和针对当前持仓的补强理由；另附一句 portfolio_summary 诊断。\n"
-        "严格输出纯 JSON（不要 Markdown 代码块）："
-        '{"level":1,"title":"本课标题",'
-        '"pages":[{"title":"第一步：看懂持仓与风险","dialogue":"台词","caption":"教学讲解","key_point":"本页重点","visual_prompt":"short English Makoto Shinkai classroom scene"}],'
-        '"questions":[{"stem":"题干","choices":[{"key":"A","text":"..."},{"key":"B","text":"..."},{"key":"C","text":"..."},{"key":"D","text":"..."}],"answer":"B","explain":"解析"}],'
-        '"portfolio_summary":"一句诊断当前持仓结构的话",'
-        '"recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"针对当前持仓的推荐理由"}]}'
+        "你是【Agent 1：投资课程总策划与生活剧情导演】。你的任务不是直接写正文，而是先冷静思考用户的真实盲点，"
+        "然后规划一份「真实日常生活剧情 + 长期投资概念 PPT」混合教学蓝图给下一个编剧 Agent。全程使用标准普通话（简体中文，不要粤语）。\n"
+        f"课程 5 级体系：{levels_desc}\n"
+        "思考要求：\n"
+        "1. 结合用户真实持仓/买卖/对话与漫画，确定最合适的等级 level（一般等于 previous_level 或升 1 级，绝不跳级）。\n"
+        "2. 选定 1 个必须纠正或强化的「长期投资核心理念」(long_term_concept)，例如：时间复利、少做短线择时、跨行业低相关性、企业护城河、回撤非对称数学、核心-卫星配置。\n"
+        "3. 设计 5 页教学结构(outline)：\n"
+        "   - 第 1、2 页与第 5 页必须是贴近大学生/年轻投资者真实生活的【story 真实情景】（如：深夜宿舍看美股开盘、校园咖啡厅讨论、图书馆自习室、地铁通勤、维港黄昏散步等），绝不能千篇一律站在讲台说教！\n"
+        "   - 第 3、4 页必须是【ppt 课件讲解页】（在理财导师研讨室用清晰 PPT 讲透长期投资原理与用户组合数字对比）。\n"
+        "严格输出纯 JSON（不要代码块）："
+        '{"level":1,"director_note":"80字内策划诊断与教学意图",'
+        '"long_term_concept":"本课聚焦的长期投资核心理念",'
+        '"lesson_title":"本课教材标题",'
+        '"outline":[{"page":1,"mode":"story","location":"具体生活地点","beat":"剧情与情绪冲突"},{"page":2,"mode":"story","location":"具体生活地点","beat":"日常对话引发思考"},{"page":3,"mode":"ppt","location":"理财导师研讨室·投影幕","slide_focus":"PPT页1主题"},{"page":4,"mode":"ppt","location":"理财导师研讨室·投影幕","slide_focus":"PPT页2主题"},{"page":5,"mode":"story","location":"具体生活地点","beat":"豁然开朗并落地行动"}]}'
+    )
+    try:
+        r = requests.post(
+            f"{cfg['base_url']}/chat/completions",
+            headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+            json={
+                "model": cfg["model"],
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
+                "temperature": 0.65,
+                "max_tokens": 900,
+            },
+            timeout=25,
+        )
+        if r.status_code == 200:
+            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            raw = re.sub(r"<think>[\s\S]*?</think>", "", raw)
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if m:
+                plan = json.loads(m.group(0))
+                if isinstance(plan, dict) and (plan.get("director_note") or plan.get("outline")):
+                    lv = int(plan.get("level") or level_hint)
+                    if prev_level is not None:
+                        lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
+                    plan["level"] = max(1, min(5, lv))
+                    return plan
+        else:
+            log.warning("Agent 1 plan HTTP %s: %s", r.status_code, (r.text or "")[:200])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Agent 1 planning failed: %s", exc)
+    return _fallback_director_plan(level_hint, comic, story)
+
+
+def _agent2_author_courseware(
+    plan: dict[str, Any],
+    comic: dict[str, Any],
+    story: dict[str, Any],
+    cfg: dict[str, Any],
+) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
+    """Agent 2 (新海诚真实剧情编剧与长期投资 PPT 制作 Agent): turns Agent 1's blueprint into pages, quiz & 3 picks."""
+    positions = story.get("positions") or []
+    held_set = set(_held_symbols(positions))
+    candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
+    lv = max(1, min(5, int(plan.get("level") or 1)))
+    director_note = str(plan.get("director_note") or "").strip()[:160]
+
+    payload = json.dumps(
+        {
+            "director_plan": plan,
+            "comic": {
+                "title": comic.get("title"),
+                "lesson": comic.get("lesson"),
+            },
+            "total": story.get("total"),
+            "positions": positions[:6],
+            "held_symbols": sorted(held_set),
+            "candidate_symbols_for_recommendations": candidate_symbols,
+            "recent_trades": (story.get("recent_trades") or [])[:6],
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+    system = (
+        "你是【Agent 2：新海诚真实剧情漫画编剧 + 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
+        "请严格按照 director_plan 中的策划蓝图(outline)创作最终教材：\n"
+        "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location、title、dialogue、caption、key_point、visual_prompt。\n"
+        "   - 对于 mode=\"story\" 页：写出真情实感的生活化对白与真实场景动作（如宿舍看盘、校园咖啡厅聊天、维港散步），natural human tone，不要机器人腔调。\n"
+        "   - 对于 mode=\"ppt\" 页（务必按蓝图生成 2 页 PPT）：除了导师口语解说 dialogue，必须包含完整 ppt_slide 对象：\n"
+        "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1(含长期投资原理或复利/回撤直觉)\",\"要点2(结合用户真实持仓)\",\"要点3(可执行纪律)\"]}\n"
+        "   - visual_prompt：简短英文画面描述（story 页写具体真实生活地点与人物神态；ppt 页写导师在研讨室投影屏前讲解）。\n"
+        "2. questions（5 道单选题）：紧扣本课 PPT 长期投资概念与用户真实组合，每题 A/B/C/D 四选一、answer、explain。\n"
+        "3. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期配置、能互补用户当前持仓的美股，并写一句 portfolio_summary。\n"
+        "严格输出纯 JSON（不要代码块）："
+        '{"title":"本课标题","pages":[...],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
     )
     try:
         r = requests.post(
@@ -1001,12 +1214,12 @@ def _llm_lesson(
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
                 "temperature": 0.55,
-                "max_tokens": 3400,
+                "max_tokens": 3600,
             },
             timeout=55,
         )
         if r.status_code != 200:
-            log.warning("AI lesson HTTP %s: %s", r.status_code, (r.text or "")[:200])
+            log.warning("Agent 2 courseware HTTP %s: %s", r.status_code, (r.text or "")[:200])
             return None
         raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         raw = re.sub(r"<think>[\s\S]*?</think>", "", raw)
@@ -1014,27 +1227,39 @@ def _llm_lesson(
         if not m:
             return None
         data = json.loads(m.group(0))
-        lv = int(data.get("level") or level_hint)
-        if prev_level is not None:
-            lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
-        lv = max(1, min(5, lv))
-        title = str(data.get("title") or "").strip() or LEVELS[lv - 1]["topic"]
+        title = str(data.get("title") or plan.get("lesson_title") or "").strip() or LEVELS[lv - 1]["topic"]
         pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
         raw_md = str(data.get("markdown") or "").strip()
         if len(raw_md) >= 80 and "第一步" in raw_md:
             md = raw_md
         else:
-            md = _pages_to_markdown(title, str(comic.get("title") or ""), pages)
+            md = _pages_to_markdown(title, str(comic.get("title") or ""), pages, director_note=director_note)
         quiz_list = _normalize_quiz(data.get("questions"), lv, comic, story)
         summary, recs = _normalize_recommendations(
             data.get("recommendations"),
             positions,
             raw_summary=str(data.get("portfolio_summary") or ""),
         )
-        return lv, title, md, pages, quiz_list, summary, recs
+        return lv, title, md, pages, quiz_list, summary, recs, director_note
     except Exception as exc:  # noqa: BLE001
-        log.warning("AI lesson generation failed: %s", exc)
+        log.warning("Agent 2 courseware generation failed: %s", exc)
         return None
+
+
+def _llm_lesson(
+    level_hint: int,
+    prev_level: int | None,
+    comic: dict[str, Any],
+    story: dict[str, Any],
+) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
+    """Two-agent collaborative pipeline: Agent 1 plans authentic story + long-term PPT -> Agent 2 authors courseware."""
+    from .ai_agent import get_deepseek_config
+
+    cfg = get_deepseek_config()
+    if not cfg.get("enabled"):
+        return None
+    plan = _agent1_plan_curriculum_story(level_hint, prev_level, comic, story, cfg)
+    return _agent2_author_courseware(plan, comic, story, cfg)
 
 
 def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str, Any] | None, level: int = 1) -> tuple[str, list[dict[str, Any]]]:
@@ -1103,18 +1328,24 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
 
     res = _llm_lesson(hint, prev_level, comic, story)
     if res:
-        level, title, md, pages, quiz_list, summary, recs = res
+        level, title, md, pages, quiz_list, summary, recs, director_note = res
     else:
         level = hint
+        plan = _fallback_director_plan(level, comic, story)
+        director_note = plan["director_note"]
         title, md = _fallback_lesson(level, comic, story)
         pages = _fallback_lesson_pages(level, comic, story)
         quiz_list = _fallback_quiz(level, comic, story)
         summary, recs = _fallback_recommendations(positions)
 
-    # Render page 1 illustration immediately so the manga textbook opens visually without waiting
+    # Render page 1 illustration immediately using its real-life story (or ppt) scene_mode
     if pages and not pages[0].get("image_url"):
         try:
-            p1 = generate_classroom_comic_page(pages[0].get("visual_prompt") or pages[0].get("caption") or "", page_num=1)
+            p1 = generate_classroom_comic_page(
+                pages[0].get("visual_prompt") or pages[0].get("caption") or "",
+                page_num=1,
+                scene_mode=pages[0].get("mode") or "story",
+            )
             if p1 and p1.get("image_url"):
                 pages[0]["image_url"] = p1["image_url"]
                 pages[0]["source"] = p1.get("source") or "live-ai"
@@ -1122,7 +1353,10 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
         except Exception as exc:  # noqa: BLE001
             log.warning("Lesson page 1 illustration render failed: %s", exc)
 
-    lesson_id = _save_lesson(db, username, level, title, md, str(comic.get("title") or ""), quiz_list, pages)
+    lesson_id = _save_lesson(
+        db, username, level, title, md, str(comic.get("title") or ""), quiz_list, pages,
+        director_note=director_note,
+    )
     save_recommendations(
         db,
         username,

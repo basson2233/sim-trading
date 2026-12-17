@@ -298,6 +298,7 @@ function ensureLessonPageImage(idx) {
     body: {
       visual_prompt: p.visual_prompt || p.caption || p.title || "",
       page_num: idx + 1,
+      scene_mode: p.mode === "ppt" ? "ppt" : "story",
       record_kind: "lesson",
       record_id: myLessonId,
       page_index: idx,
@@ -339,24 +340,65 @@ function renderLessonMangaPage(idx, flipDir) {
     card.classList.add(flipDir === "next" ? "flip-next" : "flip-prev");
   }
 
+  const isPpt = p.mode === "ppt" && p.ppt_slide;
   const imgHtml = p.image_url
     ? `<img src="${esc(p.image_url)}" alt="">`
-    : `<div class="comic-page-loading">🎨 正在繪製第 ${lessonBook.index + 1} 頁漫畫教材插圖…</div>`;
+    : `<div class="comic-page-loading">🎨 正在繪製第 ${lessonBook.index + 1} 頁${isPpt ? "研討室 PPT 講解圖" : "真實劇情插圖"}…</div>`;
 
-  card.innerHTML =
-    `<div class="comic-book-img-wrap">` +
-      imgHtml +
-      `<span class="comic-panel-num">${esc(p.title || ("第 " + (lessonBook.index + 1) + " 頁"))}</span>` +
-      `<div class="comic-book-speech"></div>` +
-    `</div>` +
-    `<div class="lesson-manga-notes">` +
-      `<div class="lesson-manga-cap"></div>` +
-      (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
-    `</div>`;
-  card.querySelector(".comic-book-speech").textContent = p.dialogue || p.caption || "";
-  card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
-  if (p.key_point) {
-    card.querySelector(".lesson-key-point").textContent = `📌 本頁重點：${p.key_point}`;
+  if (isPpt) {
+    const slide = p.ppt_slide;
+    const mLeft = slide.metric_left;
+    const mRight = slide.metric_right;
+    const metricsHtml = (mLeft || mRight)
+      ? `<div class="ppt-metrics">` +
+          (mLeft ? `<div class="ppt-metric-box"><span>${esc(mLeft.label || "")}</span><strong>${esc(mLeft.value || "")}</strong></div>` : "") +
+          (mRight ? `<div class="ppt-metric-box target"><span>${esc(mRight.label || "")}</span><strong>${esc(mRight.value || "")}</strong></div>` : "") +
+        `</div>`
+      : "";
+    const bulletsHtml = (slide.bullets || []).map((b) => `<li>${esc(b)}</li>`).join("");
+
+    card.innerHTML =
+      `<div class="ppt-stage-grid">` +
+        `<div class="ppt-anime-side">` +
+          `<div class="comic-book-img-wrap">` +
+            imgHtml +
+            `<span class="comic-panel-num">📊 PPT 課堂 · 第 ${lessonBook.index + 1} 頁</span>` +
+          `</div>` +
+          `<div class="ppt-mentor-bubble"></div>` +
+        `</div>` +
+        `<div class="ppt-slide-card">` +
+          `<div class="ppt-deck-bar"><span>📈 ${esc(slide.deck_tag || "長期投資核心課件")}</span><span>SLIDE ${lessonBook.index + 1}</span></div>` +
+          `<h3>${esc(slide.slide_title || p.title || "")}</h3>` +
+          metricsHtml +
+          `<ul class="ppt-bullets">${bulletsHtml}</ul>` +
+        `</div>` +
+      `</div>` +
+      `<div class="lesson-manga-notes">` +
+        `<div class="lesson-manga-cap"></div>` +
+        (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
+      `</div>`;
+    card.querySelector(".ppt-mentor-bubble").textContent = `👩‍🏫 ${p.dialogue || p.caption || ""}`;
+    card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
+    if (p.key_point) {
+      card.querySelector(".lesson-key-point").textContent = `📌 長期投資重點：${p.key_point}`;
+    }
+  } else {
+    const locBadge = p.location ? `🎬 ${p.location} · ` : "";
+    card.innerHTML =
+      `<div class="comic-book-img-wrap">` +
+        imgHtml +
+        `<span class="comic-panel-num">${esc(locBadge + (p.title || ("第 " + (lessonBook.index + 1) + " 頁")))}</span>` +
+        `<div class="comic-book-speech"></div>` +
+      `</div>` +
+      `<div class="lesson-manga-notes">` +
+        `<div class="lesson-manga-cap"></div>` +
+        (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
+      `</div>`;
+    card.querySelector(".comic-book-speech").textContent = p.dialogue || p.caption || "";
+    card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
+    if (p.key_point) {
+      card.querySelector(".lesson-key-point").textContent = `📌 本頁重點：${p.key_point}`;
+    }
   }
 
   const counter = $("#lessonPageCounter");
@@ -385,7 +427,10 @@ function paintAiLessonView(ai, levels, generating) {
   $("#learnWeekBadge").textContent = `Lv.${ai.level} ${ai.level_name}・${ai.level_topic}`;
 
   const genNote = generating
-    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新漫畫教材、配套小測與持倉推薦…</div>`
+    ? `<div class="lv-note">⏳ AI 正在進行雙 Agent 協作思考：策劃真實生活劇情與長期投資 PPT…</div>`
+    : "";
+  const dirNote = ai.director_note
+    ? `<div class="director-note">🧠 <b>教學策劃 Agent 構思</b>：${esc(ai.director_note)}</div>`
     : "";
   const histBanner = lessonBook.isHistorical
     ? `<div class="hist-banner"><span>📜 正在回看往期漫畫教材（${esc(ai.title || "")}）</span><button type="button" class="btn ghost small" id="lessonBackLatestBtn">↩️ 返回最新一期教材</button></div>`
@@ -424,7 +469,7 @@ function paintAiLessonView(ai, levels, generating) {
       `<details class="lesson-full-md"><summary>📄 展開全課文字講義總覽</summary><div style="margin-top:10px">${mdToHtml(ai.markdown)}</div></details>`
     : mdToHtml(ai.markdown);
 
-  $("#learnLesson").innerHTML = renderLevelBar(ai, levels) + genNote + histBanner + src + actions + mangaReaderHtml;
+  $("#learnLesson").innerHTML = renderLevelBar(ai, levels) + genNote + dirNote + histBanner + src + actions + mangaReaderHtml;
 
   if (pages.length) {
     renderLessonMangaPage(0, null);
@@ -471,7 +516,12 @@ function paintAiLessonView(ai, levels, generating) {
           return;
         }
         const p = lessonBook.pages[lessonBook.index];
-        if (p) ctrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
+        if (p) {
+          const slideText = (p.mode === "ppt" && p.ppt_slide && Array.isArray(p.ppt_slide.bullets))
+            ? ("。" + p.ppt_slide.bullets.join("。"))
+            : "";
+          ctrl.speak(((p.dialogue || p.caption || "").trim() + slideText), "speaking");
+        }
       });
     }
   }
@@ -497,7 +547,7 @@ function wireLessonActionButtons() {
     btn.addEventListener("click", async () => {
       stopLessonVoice();
       btn.disabled = true;
-      btn.textContent = "⏳ 生成漫畫教材與小測中（約 20 秒）…";
+      btn.textContent = "🧠 策劃 Agent 構思劇情與 PPT → 編劇 Agent 生成中（約 25 秒）…";
       CURRICULUM.aiQuizRetry = false;
       lessonBook.isHistorical = false;
       try {

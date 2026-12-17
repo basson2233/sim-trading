@@ -649,6 +649,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     class ComicPageIn(BaseModel):
         visual_prompt: str
         page_num: Optional[int] = 1
+        scene_mode: Optional[str] = "classroom"
         record_kind: Optional[str] = ""
         record_id: Optional[int] = None
         page_index: Optional[int] = None
@@ -785,7 +786,11 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/ai/comic-page")
     def ai_comic_page(body: ComicPageIn, user=Depends(current_user)):
         """Render a single educational comic/textbook page on demand and persist to history if attached."""
-        res = generate_classroom_comic_page(body.visual_prompt, page_num=int(body.page_num or 1))
+        res = generate_classroom_comic_page(
+            body.visual_prompt,
+            page_num=int(body.page_num or 1),
+            scene_mode=body.scene_mode or "classroom",
+        )
         img_url = str(res.get("image_url") or "")
         persist_avatar_token(engine.db, img_url)
         if (

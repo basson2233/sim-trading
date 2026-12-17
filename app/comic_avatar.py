@@ -137,6 +137,29 @@ def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -
     )
 
 
+def _build_shinkai_story_prompt(scene_prompt: str) -> str:
+    """Build Makoto Shinkai real-life slice-of-life anime scene following the exact setting and action."""
+    return (
+        f"Makoto Shinkai anime film art style, Your Name and Weathering With You aesthetic, "
+        f"atmospheric contemporary Hong Kong everyday slice-of-life photography composition, dramatic glowing clouds and natural lighting, "
+        f"intricate painted realistic anime environment matching the scene: {scene_prompt}, "
+        f"expressive university student and/or young female financial advisor mentor in natural casual-smart attire, "
+        f"16:9 widescreen cinematic anime frame, rich emotional depth, no text, no speech bubbles, no watermark"
+    )
+
+
+def _build_shinkai_ppt_prompt(scene_prompt: str) -> str:
+    """Build Makoto Shinkai modern seminar room scene beside a glowing widescreen presentation display."""
+    mentor_desc = "warm intelligent young female financial mentor in smart tailored navy blazer"
+    return (
+        f"Makoto Shinkai anime film art style, Your Name and Suzume aesthetic, "
+        f"modern sunlit Hong Kong university finance seminar studio with glass windows overlooking radiant clouds, "
+        f"{mentor_desc} standing beside a glowing widescreen presentation screen displaying clean minimalist upward compounding curves and pie chart graphics, "
+        f"{scene_prompt}, calm confident gesture toward the screen, "
+        f"16:9 widescreen cinematic anime frame, no text, no letters, no numbers, no speech bubbles, no watermark"
+    )
+
+
 def _try_live_image_gen(prompt: str, seed: int, width: int = 896, height: int = 512, timeout: int = 15) -> tuple[bytes, str] | None:
     """Real-time ~3s Makoto Shinkai comic generation via SiliconFlow Tongyi-MAI/Z-Image-Turbo."""
     if os.environ.get("DISABLE_LIVE_IMAGE_GEN", "0") == "1":
@@ -272,11 +295,17 @@ def generate_comic_beats(beats: list[dict[str, str]]) -> list[dict[str, Any]]:
         return [f.result() for f in futs]
 
 
-def generate_classroom_comic_page(visual_prompt: str, page_num: int = 1) -> dict[str, Any]:
-    """Generate a single Makoto Shinkai university classroom manga page on demand."""
+def generate_classroom_comic_page(visual_prompt: str, page_num: int = 1, scene_mode: str = "classroom") -> dict[str, Any]:
+    """Generate a single Makoto Shinkai manga page on demand (`classroom`, `story`, or `ppt`)."""
     visual = (visual_prompt or "").strip() or "teaching stock portfolio strategy at classroom podium"
     seed = secrets.randbelow(999_999) + 1
-    full_prompt = _build_shinkai_classroom_prompt(visual, gender="female")
+    mode = (scene_mode or "classroom").strip().lower()
+    if mode == "story":
+        full_prompt = _build_shinkai_story_prompt(visual)
+    elif mode == "ppt":
+        full_prompt = _build_shinkai_ppt_prompt(visual)
+    else:
+        full_prompt = _build_shinkai_classroom_prompt(visual, gender="female")
     live = _try_live_image_gen(full_prompt, seed, width=896, height=512, timeout=14)
     if live:
         img_bytes, ctype = live
