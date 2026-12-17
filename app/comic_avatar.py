@@ -333,6 +333,7 @@ def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "fem
             "title": str(panel.get("title") or f"第 {idx + 1} 页"),
             "caption": str(panel.get("caption") or ""),
             "dialogue": str(panel.get("dialogue") or ""),
+            "bubbles": panel.get("bubbles") if isinstance(panel.get("bubbles"), list) else [],
             "visual_prompt": visual,
             "image_url": img_url,
             "source": src,

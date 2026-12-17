@@ -630,3 +630,32 @@ def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
     assert len(two_agent_res["pages"][1]["ppt_slide"]["bullets"]) == 3
 
 
+def test_bubble_stage_direction_stripping_multi_split_and_location_clean(feed):
+    """Verify stage directions are stripped from bubbles, tickers preserved, long lines split into
+    multiple short bubbles, parenthetical camera notes stripped from location, and lessons store clean bubbles."""
+    from app.ai_lessons import clean_location_label, clean_spoken_bubble_text, normalize_page_bubbles
+
+    raw_line = "主角（边走边打字，一个字一个字敲进备忘录）：今天先把科技股和 (SPY) 仓位记下来！而且以后绝不再半夜盯分时图瞎折腾了。"
+    cleaned = clean_spoken_bubble_text(raw_line)
+    assert "主角" not in cleaned and "备忘录" not in cleaned
+    assert "(SPY)" in cleaned
+
+    bubbles = normalize_page_bubbles(None, fallback_dialogue=raw_line, default_speaker="student")
+    assert 2 <= len(bubbles) <= 3
+    for b in bubbles:
+        assert len(b["text"]) <= 22
+        assert "主角" not in b["text"] and "边走边打字" not in b["text"]
+
+    loc = clean_location_label("江边黄昏散步（手机备忘录打开，水面被夕阳染成一条金线）")
+    assert loc == "江边黄昏散步"
+
+    c = _authed_client(feed)
+    lesson = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    for pg in lesson["pages"]:
+        assert "（" not in pg.get("location", "")
+        assert isinstance(pg.get("bubbles"), list) and len(pg["bubbles"]) >= 1
+        for b in pg["bubbles"]:
+            assert len(b["text"]) <= 22 and "主角（" not in b["text"]
+
+
+

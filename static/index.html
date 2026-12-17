@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261217d">
+<link rel="stylesheet" href="/static/style.css?v=20261217e">
 </head>
 <body>
 <header class="topbar">
@@ -126,7 +126,10 @@
     <div class="panel learn-main">
       <div class="panel-title">
         <h3 id="learnTitle">隨機練習</h3>
-        <span class="badge" id="learnWeekBadge">基本面選股入門</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge" id="learnWeekBadge">基本面選股入門</span>
+          <button type="button" id="learnTopFsBtn" class="btn ghost small" title="全屏閱讀 AI 漫畫教材">⛶ 全屏看漫畫</button>
+        </div>
       </div>
       <div class="learn-subtabs seg small" id="learnSubtabs">
         <button type="button" data-learn="lesson" class="on">課文</button>
@@ -417,8 +420,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261217d"></script>
-<script src="/static/app.js?v=20261217d"></script>
-<script src="/static/curriculum.js?v=20261217d"></script>
+<script src="/static/ai-agent.js?v=20261217e"></script>
+<script src="/static/app.js?v=20261217e"></script>
+<script src="/static/curriculum.js?v=20261217e"></script>
 </body>
 </html>

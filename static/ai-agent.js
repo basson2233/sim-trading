@@ -46,6 +46,179 @@
     }
   }
 
+  const SPEAKER_PREFIX_RE = /^\s*(?:主角|學生|学生|大學生|大学生|同學|同学|小陳|小陈|我|導師|导师|老師|老师|學姐|学姐|理財師|理财师|客戶經理|客户经理|旁白|Evelyn)\s*(?:[（(][^）)]*[）)])?\s*[：:]\s*/i;
+  const PAREN_NOTE_RE = /[（(]([^）)]{1,80})[）)]/g;
+  const BRACKET_NOTE_RE = /[【\[][^】\]]{1,50}[】\]]/g;
+  const TICKER_OR_NUM_RE = /^[A-Z0-9.%+\-\s]{1,12}$/;
+
+  function cleanBubbleLocation(raw) {
+    return String(raw || "")
+      .replace(PAREN_NOTE_RE, "")
+      .replace(BRACKET_NOTE_RE, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s··,，、：:-—]+|[\s··,，、：:-—]+$/g, "")
+      .slice(0, 16);
+  }
+
+  function cleanBubbleText(raw) {
+    let s = String(raw || "").trim().replace(SPEAKER_PREFIX_RE, "");
+    s = s.replace(PAREN_NOTE_RE, (full, inner) => (TICKER_OR_NUM_RE.test(String(inner || "").trim()) ? full : ""));
+    s = s.replace(BRACKET_NOTE_RE, "");
+    s = s.replace(/^[「『“"' ]+|[」』”"' ]+$/g, "").replace(/\s{2,}/g, " ").trim();
+    return s;
+  }
+
+  function splitShortClauses(text, maxLen) {
+    const cap = maxLen || 22;
+    const clean = cleanBubbleText(text);
+    if (!clean) return [];
+    if (clean.length <= cap) return [clean];
+    const sentences = clean.split(/(?<=[。！？!?；;…])\s*/).map((x) => x.trim()).filter(Boolean);
+    const out = [];
+    for (const part of sentences) {
+      if (part.length <= cap) {
+        out.push(part);
+        continue;
+      }
+      const subs = part.split(/(?<=[，,——])\s*/).map((x) => x.trim()).filter(Boolean);
+      let buf = "";
+      for (const piece of subs) {
+        if (!buf) buf = piece;
+        else if (buf.length + piece.length <= cap) buf += piece;
+        else { out.push(buf.replace(/[，,]+$/, "")); buf = piece; }
+      }
+      if (buf) out.push(buf.replace(/[，,]+$/, ""));
+    }
+    const final = [];
+    for (let c of out) {
+      while (c.length > cap) {
+        final.push(c.slice(0, cap));
+        c = c.slice(cap).trim();
+      }
+      if (c) final.push(c);
+    }
+    return final.slice(0, 3);
+  }
+
+  function extractBubbles(pageOrPanel) {
+    if (!pageOrPanel) return [];
+    const defaultSp = pageOrPanel.mode === "ppt" ? "mentor" : "student";
+    const out = [];
+    if (Array.isArray(pageOrPanel.bubbles) && pageOrPanel.bubbles.length) {
+      for (const item of pageOrPanel.bubbles) {
+        const sp = (item && typeof item === "object" && (item.speaker === "student" || item.speaker === "mentor"))
+          ? item.speaker
+          : defaultSp;
+        const txt = (item && typeof item === "object") ? (item.text || item.line || "") : String(item || "");
+        for (const chunk of splitShortClauses(txt, 22)) {
+          out.push({speaker: sp, text: chunk});
+          if (out.length >= 3) break;
+        }
+        if (out.length >= 3) break;
+      }
+    }
+    if (!out.length) {
+      const fb = pageOrPanel.dialogue || pageOrPanel.caption || "";
+      for (const chunk of splitShortClauses(fb, 22)) {
+        out.push({speaker: defaultSp, text: chunk});
+        if (out.length >= 3) break;
+      }
+    }
+    return out.slice(0, 3);
+  }
+
+  function makeBubbleDraggable(el, container, onSave) {
+    if (!el || !container) return;
+    let dragging = false;
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === "mouse") return;
+      e.stopPropagation();
+      e.preventDefault();
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = el.offsetLeft;
+      origTop = el.offsetTop;
+      el.classList.add("dragging");
+      try { el.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    el.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      e.stopPropagation();
+      const rect = container.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const maxX = Math.max(12, rect.width - el.offsetWidth - 6);
+      const maxY = Math.max(12, rect.height - el.offsetHeight - 6);
+      const nx = Math.max(6, Math.min(maxX, origLeft + (e.clientX - startX)));
+      const ny = Math.max(6, Math.min(maxY, origTop + (e.clientY - startY)));
+      const leftPct = Math.round((nx / rect.width) * 1000) / 10;
+      const topPct = Math.round((ny / rect.height) * 1000) / 10;
+      el.style.left = leftPct + "%";
+      el.style.top = topPct + "%";
+      el.style.right = "auto";
+      el.style.bottom = "auto";
+      el.style.transform = "none";
+      if (onSave) onSave({left: leftPct, top: topPct});
+    });
+
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove("dragging");
+      try { el.releasePointerCapture(e.pointerId); } catch {}
+    };
+    el.addEventListener("pointerup", endDrag);
+    el.addEventListener("pointercancel", endDrag);
+  }
+
+  const DEFAULT_BUBBLE_SLOTS = [
+    {left: 4, top: 8},
+    {left: 56, top: 14},
+    {left: 52, top: 68},
+  ];
+
+  function mountDraggableBubbles(imgWrapEl, pageObj) {
+    if (!imgWrapEl || !pageObj) return;
+    const bubbles = extractBubbles(pageObj);
+    if (!bubbles.length) return;
+    if (!pageObj._bubblePos) pageObj._bubblePos = {};
+    const single = bubbles.length === 1;
+    bubbles.forEach((b, idx) => {
+      const el = document.createElement("div");
+      el.className = `comic-book-speech speaker-${b.speaker === "student" ? "student" : "mentor"}`;
+      el.title = "按住可自由拖動對話泡泡位置";
+      if (bubbles.length > 1) {
+        const num = document.createElement("span");
+        num.className = "bubble-seq";
+        num.textContent = String(idx + 1);
+        el.appendChild(num);
+      }
+      const txtSpan = document.createElement("span");
+      txtSpan.textContent = b.text;
+      el.appendChild(txtSpan);
+
+      const saved = pageObj._bubblePos[idx];
+      const def = saved || (single ? {left: 54, top: 68} : (DEFAULT_BUBBLE_SLOTS[idx] || {left: 8, top: 12}));
+      el.style.left = def.left + "%";
+      el.style.top = def.top + "%";
+      el.style.right = "auto";
+      el.style.bottom = "auto";
+      makeBubbleDraggable(el, imgWrapEl, (pos) => { pageObj._bubblePos[idx] = pos; });
+      imgWrapEl.appendChild(el);
+    });
+  }
+
+  global.SimComicBubbles = {
+    cleanText: cleanBubbleText,
+    cleanLocation: cleanBubbleLocation,
+    extractBubbles,
+    makeDraggable: makeBubbleDraggable,
+    mountBubbles: mountDraggableBubbles,
+  };
+
   function mountAvatarFrames(stageEl, initialUrl) {
     if (!stageEl) return null;
     const src = initialUrl || DEFAULT_COMIC_URL;
@@ -53,14 +226,16 @@
       `<img class="avatar-frame active" data-frame="idle" src="${src}" alt="AI 漫畫客戶經理">` +
       `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
       `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">` +
-      `<div class="comic-bubble hidden" data-comic-bubble></div>` +
+      `<div class="comic-bubble hidden" data-comic-bubble title="按住可拖動氣泡位置"></div>` +
       `<div class="comic-tablet-card hidden" data-comic-card></div>`;
+    const bubble = stageEl.querySelector('[data-comic-bubble]');
+    makeBubbleDraggable(bubble, stageEl);
     return {
       stageEl,
       idle: stageEl.querySelector('[data-frame="idle"]'),
       talk1: stageEl.querySelector('[data-frame="talk1"]'),
       talk2: stageEl.querySelector('[data-frame="talk2"]'),
-      bubble: stageEl.querySelector('[data-comic-bubble]'),
+      bubble,
       card: stageEl.querySelector('[data-comic-card]'),
     };
   }
@@ -150,8 +325,8 @@
     }
 
     function setComicBubble(text, isWarning) {
-      const clean = String(text || "").trim();
-      const shortTxt = clean.length > 56 ? clean.slice(0, 55) + "…" : clean;
+      const clean = cleanBubbleText(text);
+      const shortTxt = clean.length > 26 ? clean.slice(0, 25) + "…" : clean;
       stages.forEach((s) => {
         if (!s || !s.bubble) return;
         if (!shortTxt) {

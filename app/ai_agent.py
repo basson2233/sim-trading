@@ -1693,7 +1693,8 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
 
 
 def generate_educational_comic_strip(story_context: dict[str, Any], gender: str = "female") -> dict[str, Any]:
-    """Turn the user's real trades, portfolio, and AI chat history into a 4-panel FinTech educational comic strip."""
+    """Turn the user's real trades, portfolio, and AI chat history into a multi-page FinTech educational comic strip."""
+    from .ai_lessons import normalize_page_bubbles
     from .comic_avatar import generate_comic_strip_images
 
     username = story_context.get("username") or "投資新手"
@@ -1704,30 +1705,46 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
 
     default_panels = [
         {
-            "title": "第 1 格・課堂舉手提問",
+            "title": "第 1 格・课后提问",
             "caption": f"午後陽光灑進香港大學金融教室，{username} 舉起平板向理財專家展示自己的模擬美股帳戶。",
-            "dialogue": "老師，我剛買了美股，現在這個配置有什麼問題嗎？",
+            "bubbles": [
+                {"speaker": "student", "text": "老师，我刚买了美股。"},
+                {"speaker": "student", "text": "帮我看看这配置稳不稳？"},
+            ],
+            "dialogue": "老师，我刚买了美股，帮我看看这配置稳不稳？",
             "visual_prompt": "university student raising hand at wooden desk holding a glowing tablet showing portfolio, mentor smiling at lecture podium",
         },
         {
-            "title": "第 2 格・專家診斷盲點",
+            "title": "第 2 格・诊断盲点",
             "caption": (
                 f"專家查看了 {trades[0].get('symbol', '美股')} 等紀錄，指出倉位集中度與波動風險是新手最常見的盲點。"
                 if trades else "專家指出只觀望不動或單押單一熱門科技股，都很難平衡收益與風險。"
             ),
-            "dialogue": "看投影幕！如果單隻高波動股票倉位太高，回撤會讓你心態失衡喔。",
+            "bubbles": [
+                {"speaker": "mentor", "text": "你看这里！"},
+                {"speaker": "mentor", "text": "单票仓位太高，波动会很大。"},
+            ],
+            "dialogue": "你看这里！单票仓位太高，波动会很大。",
             "visual_prompt": "financial expert standing beside glowing classroom projector screen showing candlestick chart and risk curve, pointing earnestly",
         },
         {
-            "title": "第 3 格・黑板實戰改進",
+            "title": "第 3 格・实操改进",
             "caption": "理財專家在黑板畫出核心資產配置比例：寬基 ETF 打底，搭配精選科技龍頭與現金緩衝。",
-            "dialogue": "建議把單股控制在 30% 內，再搭配 SPY 或 QQQ 分散風險！",
+            "bubbles": [
+                {"speaker": "mentor", "text": "单只控制在三成以内。"},
+                {"speaker": "mentor", "text": "搭配 SPY 分散风险更稳！"},
+            ],
+            "dialogue": "单只控制在三成以内，搭配 SPY 分散风险更稳！",
             "visual_prompt": "close-up of mentor drawing asset allocation pie chart on green classroom chalkboard while student takes notes attentively",
         },
         {
-            "title": "第 4 格・黃昏課後頓悟",
+            "title": "第 4 格・黄昏顿悟",
             "caption": "金黃晚霞照亮維港與教室窗邊，學生豁然開朗，準備用更理性的紀律開啟下一筆實戰交易。",
-            "dialogue": "原來分散配置和風控這麼重要！我馬上優化我的投資組合！",
+            "bubbles": [
+                {"speaker": "student", "text": "原来分散配置这么重要！"},
+                {"speaker": "student", "text": "我马上去调一下组合。"},
+            ],
+            "dialogue": "原来分散配置这么重要！我马上去调一下组合。",
             "visual_prompt": "golden sunset light flooding classroom windows with dramatic glowing clouds, student smiling brightly with notebook, mentor giving thumbs up",
         },
     ]
@@ -1765,7 +1782,10 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                                 "- 如果持仓丰富、有多笔买卖或明显风险问题，安排 5~7 页深入拆解（提问→展示问题→逐项剖析→黑板配比方案→实战举例→黄昏顿悟）！\n"
                                 "严格输出纯 JSON（不要 Markdown 代码块）："
                                 '{"title":"漫画标题","lesson":"一句核心问题与改进总结",'
-                                '"panels":[{"title":"第1页标题","caption":"旁白(18~38字，点出用户真实股票/问题)","dialogue":"课堂人物普通话台词(12~26字)","visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
+                                '"panels":[{"title":"第1页标题","caption":"旁白与动作描写(18~38字，点出用户真实股票/问题)",'
+                                '"bubbles":[{"speaker":"student","text":"6~15字纯口语短句"},{"speaker":"mentor","text":"6~15字纯口语回应"}],'
+                                '"visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
+                                '\n重要：每个分镜放 2~3 个超短 bubbles 气泡；严禁在 bubbles 里写括号动作（如“（笑）”“（低头看手机）”）或说话人前缀（如“主角：”），动作描写一律写在 caption 里！'
                             ),
                         },
                         {"role": "user", "content": prompt_data},
@@ -1786,6 +1806,16 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                         panels = parsed["panels"][:8]
         except Exception as exc:
             log.warning("Comic script generation fallback: %s", exc)
+
+    for panel in panels:
+        if isinstance(panel, dict):
+            b_list = normalize_page_bubbles(
+                panel.get("bubbles"),
+                fallback_dialogue=str(panel.get("dialogue") or panel.get("caption") or ""),
+                default_speaker="mentor",
+            )
+            panel["bubbles"] = b_list
+            panel["dialogue"] = " ".join(b["text"] for b in b_list)[:120]
 
     rendered = generate_comic_strip_images(panels, gender=gender)
     return {

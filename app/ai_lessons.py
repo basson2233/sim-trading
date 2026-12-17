@@ -398,6 +398,106 @@ def public_ai_quiz(quiz_list: list[dict[str, Any]], attempt: dict[str, Any] | No
 _CN_STEPS = ("第一步", "第二步", "第三步", "第四步", "第五步", "第六步")
 
 
+_SPEAKER_PREFIX_RE = re.compile(
+    r"^\s*(?:主角|学生|大学生|同学|小陈|我|导师|老师|学姐|理财师|客户经理|旁白|Evelyn)\s*"
+    r"(?:[（(][^）)]*[）)])?\s*[：:]\s*",
+    re.IGNORECASE,
+)
+_PAREN_NOTE_RE = re.compile(r"[（(]([^）)]{1,80})[）)]")
+_BRACKET_NOTE_RE = re.compile(r"[【\[][^】\]]{1,50}[】\]]")
+_TICKER_OR_NUM_RE = re.compile(r"^[A-Z0-9.%+\-\s]{1,12}$")
+
+
+def clean_location_label(raw: str) -> str:
+    """Strip parenthetical camera/prop notes from scene locations and cap cleanly."""
+    s = str(raw or "").strip()
+    s = _PAREN_NOTE_RE.sub("", s)
+    s = _BRACKET_NOTE_RE.sub("", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" ··,，、：:-—")
+    return s[:16]
+
+
+def clean_spoken_bubble_text(raw: str) -> str:
+    """Strip speaker labels and screenplay stage directions, leaving only natural spoken words."""
+    s = str(raw or "").strip()
+    s = _SPEAKER_PREFIX_RE.sub("", s)
+
+    def _keep_or_drop(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        return m.group(0) if _TICKER_OR_NUM_RE.fullmatch(inner) else ""
+
+    s = _PAREN_NOTE_RE.sub(_keep_or_drop, s)
+    s = _BRACKET_NOTE_RE.sub("", s)
+    s = s.strip().strip("「」“”\"' ")
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+
+def _split_short_clauses(text: str, max_len: int = 22) -> list[str]:
+    clean = clean_spoken_bubble_text(text)
+    if not clean:
+        return []
+    if len(clean) <= max_len:
+        return [clean]
+    parts = [p.strip() for p in re.split(r"(?<=[。！？!?；;…])\s*", clean) if p.strip()]
+    out: list[str] = []
+    for part in parts:
+        if len(part) <= max_len:
+            out.append(part)
+            continue
+        sub = [x.strip() for x in re.split(r"(?<=[，,——])\s*", part) if x.strip()]
+        buf = ""
+        for piece in sub:
+            if not buf:
+                buf = piece
+            elif len(buf) + len(piece) <= max_len:
+                buf += piece
+            else:
+                out.append(buf.rstrip("，,"))
+                buf = piece
+        if buf:
+            out.append(buf.rstrip("，,"))
+    final: list[str] = []
+    for chunk in out:
+        while len(chunk) > max_len:
+            final.append(chunk[:max_len])
+            chunk = chunk[max_len:].strip()
+        if chunk:
+            final.append(chunk)
+    return final[:3]
+
+
+def normalize_page_bubbles(
+    raw_bubbles: Any,
+    fallback_dialogue: str = "",
+    default_speaker: str = "mentor",
+) -> list[dict[str, str]]:
+    """Produce 1-3 short, stage-direction-free spoken bubbles for a comic/textbook panel."""
+    out: list[dict[str, str]] = []
+    if isinstance(raw_bubbles, list):
+        for item in raw_bubbles:
+            if isinstance(item, dict):
+                sp = str(item.get("speaker") or default_speaker).strip().lower()
+                sp = "student" if sp in ("student", "user", "主角", "学生") else "mentor"
+                txt = str(item.get("text") or item.get("line") or item.get("dialogue") or "")
+            else:
+                sp = default_speaker
+                txt = str(item or "")
+            for chunk in _split_short_clauses(txt, max_len=22):
+                out.append({"speaker": sp, "text": chunk})
+                if len(out) >= 3:
+                    break
+            if len(out) >= 3:
+                break
+
+    if not out and fallback_dialogue:
+        for chunk in _split_short_clauses(fallback_dialogue, max_len=22):
+            out.append({"speaker": default_speaker, "text": chunk})
+            if len(out) >= 3:
+                break
+    return out[:3]
+
+
 def _normalize_ppt_slide(raw_slide: Any, fallback_slide: dict[str, Any] | None = None, title: str = "", bullets_fallback: list[str] | None = None) -> dict[str, Any]:
     fb = fallback_slide or {}
     if not isinstance(raw_slide, dict):
@@ -449,27 +549,39 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
     raw_pages = [
         {
             "mode": "story",
-            "location": "香港大学宿舍・深夜",
+            "location": "港大宿舍・深夜",
             "title": "第一步：深夜盯盘的焦虑与反思",
-            "dialogue": f"刚看完《{comic_title[:14]}》，老盯着 {main_sym} 的分时跳动，心里反而越看越慌……",
-            "caption": f"晚上美股开盘，宿舍台灯亮着。账户总净值 {eq_txt} 美元（持仓：{syms}）。频繁盯短期波动，常常让人做出追高杀跌的决定。",
+            "bubbles": [
+                {"speaker": "student", "text": f"{main_sym} 怎么又在跳水…"},
+                {"speaker": "student", "text": "半夜两点还在盯，明天怎么上课啊。"},
+            ],
+            "dialogue": f"{main_sym} 怎么又在跳水… 半夜两点还在盯，明天怎么上课啊。",
+            "caption": f"美股开盘后，{comic_title[:14]} 的提醒还在脑海回响。账户总净值 {eq_txt} 美元（持仓：{syms}），老盯分时跳动反而让人越看越慌。",
             "key_point": f"回顾：{comic_tip[:55]}",
             "visual_prompt": "late night Hong Kong university dorm desk bathed in warm desk lamp and soft blue laptop glow, rainy city skyline outside window, student looking thoughtfully at portfolio screen beside notebook and mug",
         },
         {
             "mode": "story",
-            "location": "校园露天咖啡桌・午后",
+            "location": "校园咖啡厅・午后",
             "title": "第二步：和导师聊透长期投资的起点",
-            "dialogue": "Evelyn 学姐，我是不是买完就忘了，还是每天都该调仓呀？",
-            "caption": f"下午在校园咖啡店碰面，导师指出 Lv.{lv}「{info['topic']}」真正要学的不是猜明天涨跌，而是打造敢拿得住的长期组合。",
+            "bubbles": [
+                {"speaker": "student", "text": "学姐，难道我天天都得调仓吗？"},
+                {"speaker": "mentor", "text": "不用！把时间花在选对底层组合上。"},
+            ],
+            "dialogue": "学姐，难道我天天都得调仓吗？ 不用！把时间花在选对底层组合上。",
+            "caption": f"午后在校园咖啡店碰面，导师指出 Lv.{lv}「{info['topic']}」真正要学的不是猜明天涨跌，而是打造敢长期拿住的组合。",
             "key_point": "短期价格像噪音，长期回报来自企业盈利增长与时间复利。",
             "visual_prompt": "sunlit Hong Kong university outdoor cafe table with iced coffee, young female financial mentor in smart casual navy blazer chatting warmly with university student against lush trees and clouds",
         },
         {
             "mode": "ppt",
-            "location": "理财导师研讨室・投影幕",
+            "location": "导师研讨室",
             "title": "第三步：PPT 精讲——时间复利与长期逻辑",
-            "dialogue": "来看这页 PPT：为什么历史上真正拉开收益差距的，是「留在市场里的时间」？",
+            "bubbles": [
+                {"speaker": "mentor", "text": "看这页 PPT：留在市场里的时间最关键！"},
+                {"speaker": "mentor", "text": "少做频繁择时，复利才会滚起来。"},
+            ],
+            "dialogue": "看这页 PPT：留在市场里的时间最关键！少做频繁择时，复利才会滚起来。",
             "caption": f"结合 Lv.{lv} 核心主题「{lt_concept}」，老师用两栏数据对比了短线频繁折腾与长期持有优质核心资产的复利差异。",
             "key_point": f"长期核心原则：{lt_concept}",
             "visual_prompt": "young female financial mentor standing beside glowing minimalist upward compounding chart on seminar presentation screen, pointing clearly with warm expression",
@@ -487,9 +599,13 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
         },
         {
             "mode": "ppt",
-            "location": "理财导师研讨室・投影幕",
+            "location": "导师研讨室",
             "title": "第四步：PPT 实操——回撤控制与跨行业底仓",
-            "dialogue": "再看下一页 PPT：跌 50% 需要涨 100% 才能回本，所以控制集中度就是保护长期复利！",
+            "bubbles": [
+                {"speaker": "mentor", "text": "跌 50% 要涨 100% 才能回本！"},
+                {"speaker": "mentor", "text": "跨行业分散，就是保护复利不中断。"},
+            ],
+            "dialogue": "跌 50% 要涨 100% 才能回本！跨行业分散，就是保护复利不中断。",
             "caption": f"老师展示回撤非对称数学与行业互补结构：当 {main_sym} 遭遇行业逆风时，低相关的医疗、金融或必需消费能托住净值。",
             "key_point": "控制单票仓位与跨行业分散，能防止深度回撤打断长期复利节奏。",
             "visual_prompt": "mentor standing next to presentation screen showing sector balance pie chart and smooth equity curve in bright university studio room",
@@ -507,12 +623,16 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
         },
         {
             "mode": "story",
-            "location": "维港黄昏步道・课后行动",
+            "location": "维港黄昏步道",
             "title": "第五步：从今天开始实践长期配置",
-            "dialogue": "懂了！我现在先去做完 5 题「小测」，再挑 1 只不同行业的长期好票打个底仓！",
-            "caption": "夕阳照亮海面，走出研讨室心里踏实了许多。完成本课小测并在「推荐／加成」买入 1 只互补美股，即可领取 1% 资金加成并解锁下一级。",
+            "bubbles": [
+                {"speaker": "student", "text": "把仓位配匀，晚上终于不用瞎盯盘了。"},
+                {"speaker": "student", "text": "这就去做小测，再补一只底仓！"},
+            ],
+            "dialogue": "把仓位配匀，晚上终于不用瞎盯盘了。这就去做小测，再补一只底仓！",
+            "caption": "夕阳把海面染成金线，主角边走边用手机记下三条长期投资纪律，心情踏实了许多。完成本课小测并在「推荐／加成」买入 1 只互补美股即可升级。",
             "key_point": "学练结合：小测及格（≥4/5）+ 3 选 1 买入互补长期底仓。",
-            "visual_prompt": "golden hour sunset along Victoria Harbour promenade with towering glowing clouds, university student smiling peacefully holding tablet beside financial mentor",
+            "visual_prompt": "golden hour sunset along Victoria Harbour promenade with towering glowing clouds, university student smiling peacefully holding smartphone beside financial mentor",
         },
     ]
     return [
@@ -521,6 +641,7 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
             "mode": p["mode"],
             "location": p["location"],
             "title": p["title"],
+            "bubbles": p["bubbles"],
             "dialogue": p["dialogue"],
             "caption": p["caption"],
             "key_point": p["key_point"],
@@ -542,12 +663,12 @@ def _normalize_lesson_pages(raw_pages: Any, level: int, comic: dict[str, Any] | 
             if not isinstance(p, dict):
                 continue
             title = str(p.get("title") or "").strip()
-            dialogue = str(p.get("dialogue") or "").strip()
+            raw_dialogue = str(p.get("dialogue") or "").strip()
             caption = str(p.get("caption") or "").strip()
             key_point = str(p.get("key_point") or p.get("point") or "").strip()
             visual = str(p.get("visual_prompt") or "").strip()
-            location = str(p.get("location") or "").strip()
-            if not (dialogue or caption):
+            location = clean_location_label(str(p.get("location") or ""))
+            if not (raw_dialogue or p.get("bubbles") or caption):
                 continue
             raw_mode = str(p.get("mode") or "").strip().lower()
             is_ppt = raw_mode == "ppt" or isinstance(p.get("ppt_slide"), dict)
@@ -559,14 +680,22 @@ def _normalize_lesson_pages(raw_pages: Any, level: int, comic: dict[str, Any] | 
             elif step_prefix not in title and not title.startswith("第"):
                 title = f"{step_prefix}：{title}"
 
+            bubbles = normalize_page_bubbles(
+                p.get("bubbles"),
+                fallback_dialogue=raw_dialogue or caption,
+                default_speaker=("mentor" if is_ppt else "student"),
+            )
+            clean_dialogue = " ".join(b["text"] for b in bubbles)[:120]
+
             entry: dict[str, Any] = {
                 "page": len(cleaned) + 1,
                 "mode": mode,
-                "location": (location or ("理财导师研讨室·投影幕" if is_ppt else "校园日常场景"))[:28],
+                "location": (location or ("导师研讨室" if is_ppt else "校园日常"))[:16],
                 "title": title[:44],
-                "dialogue": (dialogue or caption)[:120],
-                "caption": (caption or dialogue)[:170],
-                "key_point": (key_point or caption or dialogue)[:95],
+                "bubbles": bubbles,
+                "dialogue": clean_dialogue,
+                "caption": (caption or clean_dialogue)[:170],
+                "key_point": (key_point or caption or clean_dialogue)[:95],
                 "visual_prompt": (visual or f"Makoto Shinkai slice-of-life scene for {title}")[:240],
                 "image_url": str(p.get("image_url") or ""),
                 "source": str(p.get("source") or "pending"),
@@ -700,6 +829,19 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
                 )
             except Exception:
                 pass
+    else:
+        for p in pages:
+            if not isinstance(p, dict):
+                continue
+            if p.get("location"):
+                p["location"] = clean_location_label(str(p["location"]))
+            def_sp = "mentor" if p.get("mode") == "ppt" else "student"
+            p["bubbles"] = normalize_page_bubbles(
+                p.get("bubbles"),
+                fallback_dialogue=str(p.get("dialogue") or p.get("caption") or ""),
+                default_speaker=def_sp,
+            )
+            p["dialogue"] = " ".join(b["text"] for b in p["bubbles"])[:120]
 
     attempt: dict[str, Any] | None = None
     if attempt_raw:
@@ -1085,6 +1227,21 @@ def _fallback_director_plan(level: int, comic: dict[str, Any], story: dict[str, 
     }
 
 
+def _extract_json_obj(raw: str) -> dict[str, Any] | None:
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw or "")
+    m = re.search(r"\{[\s\S]*\}", cleaned)
+    if not m:
+        return None
+    blob = m.group(0)
+    try:
+        obj = json.loads(blob)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        fixed = re.sub(r",\s*([}\]])", r"\1", blob)
+        obj = json.loads(fixed)
+        return obj if isinstance(obj, dict) else None
+
+
 def _agent1_plan_curriculum_story(
     level_hint: int,
     prev_level: int | None,
@@ -1126,12 +1283,13 @@ def _agent1_plan_curriculum_story(
         "2. 选定 1 个必须纠正或强化的「长期投资核心理念」(long_term_concept)，例如：时间复利、少做短线择时、跨行业低相关性、企业护城河、回撤非对称数学、核心-卫星配置。\n"
         "3. 设计 5 页教学结构(outline)：\n"
         "   - 第 1、2 页与第 5 页必须是贴近大学生/年轻投资者真实生活的【story 真实情景】（如：深夜宿舍看美股开盘、校园咖啡厅讨论、图书馆自习室、地铁通勤、维港黄昏散步等），绝不能千篇一律站在讲台说教！\n"
+        "   - location 字段必须简短干净（最多 8 个字，如「港大宿舍·深夜」「维港海滨·黄昏」），严禁在 location 里写括号画面说明！\n"
         "   - 第 3、4 页必须是【ppt 课件讲解页】（在理财导师研讨室用清晰 PPT 讲透长期投资原理与用户组合数字对比）。\n"
         "严格输出纯 JSON（不要代码块）："
         '{"level":1,"director_note":"80字内策划诊断与教学意图",'
         '"long_term_concept":"本课聚焦的长期投资核心理念",'
         '"lesson_title":"本课教材标题",'
-        '"outline":[{"page":1,"mode":"story","location":"具体生活地点","beat":"剧情与情绪冲突"},{"page":2,"mode":"story","location":"具体生活地点","beat":"日常对话引发思考"},{"page":3,"mode":"ppt","location":"理财导师研讨室·投影幕","slide_focus":"PPT页1主题"},{"page":4,"mode":"ppt","location":"理财导师研讨室·投影幕","slide_focus":"PPT页2主题"},{"page":5,"mode":"story","location":"具体生活地点","beat":"豁然开朗并落地行动"}]}'
+        '"outline":[{"page":1,"mode":"story","location":"港大宿舍·深夜","beat":"剧情与情绪冲突"},{"page":2,"mode":"story","location":"校园咖啡厅","beat":"日常对话引发思考"},{"page":3,"mode":"ppt","location":"导师研讨室","slide_focus":"PPT页1主题"},{"page":4,"mode":"ppt","location":"导师研讨室","slide_focus":"PPT页2主题"},{"page":5,"mode":"story","location":"维港海滨·黄昏","beat":"豁然开朗并落地行动"}]}'
     )
     try:
         r = requests.post(
@@ -1140,6 +1298,7 @@ def _agent1_plan_curriculum_story(
             json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
+                "response_format": {"type": "json_object"},
                 "temperature": 0.65,
                 "max_tokens": 900,
             },
@@ -1147,16 +1306,13 @@ def _agent1_plan_curriculum_story(
         )
         if r.status_code == 200:
             raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-            raw = re.sub(r"<think>[\s\S]*?</think>", "", raw)
-            m = re.search(r"\{[\s\S]*\}", raw)
-            if m:
-                plan = json.loads(m.group(0))
-                if isinstance(plan, dict) and (plan.get("director_note") or plan.get("outline")):
-                    lv = int(plan.get("level") or level_hint)
-                    if prev_level is not None:
-                        lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
-                    plan["level"] = max(1, min(5, lv))
-                    return plan
+            plan = _extract_json_obj(raw)
+            if isinstance(plan, dict) and (plan.get("director_note") or plan.get("outline")):
+                lv = int(plan.get("level") or level_hint)
+                if prev_level is not None:
+                    lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
+                plan["level"] = max(1, min(5, lv))
+                return plan
         else:
             log.warning("Agent 1 plan HTTP %s: %s", r.status_code, (r.text or "")[:200])
     except Exception as exc:  # noqa: BLE001
@@ -1196,15 +1352,18 @@ def _agent2_author_courseware(
     system = (
         "你是【Agent 2：新海诚真实剧情漫画编剧 + 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
         "请严格按照 director_plan 中的策划蓝图(outline)创作最终教材：\n"
-        "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location、title、dialogue、caption、key_point、visual_prompt。\n"
-        "   - 对于 mode=\"story\" 页：写出真情实感的生活化对白与真实场景动作（如宿舍看盘、校园咖啡厅聊天、维港散步），natural human tone，不要机器人腔调。\n"
-        "   - 对于 mode=\"ppt\" 页（务必按蓝图生成 2 页 PPT）：除了导师口语解说 dialogue，必须包含完整 ppt_slide 对象：\n"
+        "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles(对话气泡数组)、caption、key_point、visual_prompt。\n"
+        "   - bubbles 对话气泡规则（非常重要！）：\n"
+        "     * story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡；每句仅 6~16 个字（绝不长篇大论！）。\n"
+        "     * 格式：[{\"speaker\":\"student\"|\"mentor\",\"text\":\"纯口语短句\"}]。\n"
+        "     * 严禁在 text 里写任何括号动作提示（如「主角（边走边打字）」「（叹气）」）或人物前缀（如「主角：」「老师：」）！气泡内只能是角色真实开口说的话；动作、手机备忘录、风景描写全部写进 caption 和 visual_prompt！\n"
+        "   - 对于 mode=\"ppt\" 页（务必按蓝图生成 2 页 PPT）：除了导师短句 bubbles，必须包含完整 ppt_slide 对象：\n"
         "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1(含长期投资原理或复利/回撤直觉)\",\"要点2(结合用户真实持仓)\",\"要点3(可执行纪律)\"]}\n"
         "   - visual_prompt：简短英文画面描述（story 页写具体真实生活地点与人物神态；ppt 页写导师在研讨室投影屏前讲解）。\n"
         "2. questions（5 道单选题）：紧扣本课 PPT 长期投资概念与用户真实组合，每题 A/B/C/D 四选一、answer、explain。\n"
         "3. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期配置、能互补用户当前持仓的美股，并写一句 portfolio_summary。\n"
         "严格输出纯 JSON（不要代码块）："
-        '{"title":"本课标题","pages":[...],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
+        '{"title":"本课标题","pages":[{"mode":"story","location":"港大宿舍","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"},{"speaker":"mentor","text":"6~16字回应"}],"caption":"旁白与动作场景描写","key_point":"本页重点","visual_prompt":"..."}],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
     )
     try:
         r = requests.post(
@@ -1213,6 +1372,7 @@ def _agent2_author_courseware(
             json={
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
+                "response_format": {"type": "json_object"},
                 "temperature": 0.55,
                 "max_tokens": 3600,
             },
@@ -1222,11 +1382,9 @@ def _agent2_author_courseware(
             log.warning("Agent 2 courseware HTTP %s: %s", r.status_code, (r.text or "")[:200])
             return None
         raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        raw = re.sub(r"<think>[\s\S]*?</think>", "", raw)
-        m = re.search(r"\{[\s\S]*\}", raw)
-        if not m:
+        data = _extract_json_obj(raw)
+        if not data:
             return None
-        data = json.loads(m.group(0))
         title = str(data.get("title") or plan.get("lesson_title") or "").strip() or LEVELS[lv - 1]["topic"]
         pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
         raw_md = str(data.get("markdown") or "").strip()

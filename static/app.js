@@ -535,6 +535,7 @@ async function viewUserPortfolio(username) {
 
 // ---------------------------------------------------------------- tabs / wiring
 function showTab(name) {
+  document.body.classList.toggle("learn-wide-mode", name === "learn");
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
   $("#tab-trade").classList.toggle("hidden", name !== "trade");
   const learn = $("#tab-learn");
@@ -874,14 +875,18 @@ function wireAiCompanion() {
     const imgHtml = p.image_url
       ? `<img src="${p.image_url}" alt="">`
       : `<div class="comic-page-loading">🎨 正在繪製第 ${comicBook.index + 1} 頁新海誠漫畫…</div>`;
+    const chapterTitle = (window.SimComicBubbles ? window.SimComicBubbles.cleanLocation(p.title) : p.title) || (`第 ${comicBook.index + 1} 頁`);
     body.innerHTML =
-      `<div class="comic-book-img-wrap">` +
-        imgHtml +
-        `<span class="comic-panel-num">${esc(p.title || ("第 " + (comicBook.index + 1) + " 頁"))}</span>` +
-        `<div class="comic-book-speech"></div>` +
+      `<div class="manga-chapter-bar">` +
+        `<span>📖 第 ${comicBook.index + 1} / ${total} 頁 · ${esc(p.title || chapterTitle)}</span>` +
+        `<span class="muted" style="font-size:11px;font-weight:500">🖐️ 對話泡泡可拖動調整位置</span>` +
       `</div>` +
+      `<div class="comic-book-img-wrap">${imgHtml}</div>` +
       `<div class="comic-book-cap"></div>`;
-    body.querySelector(".comic-book-speech").textContent = p.dialogue || "";
+    const imgWrap = body.querySelector(".comic-book-img-wrap");
+    if (window.SimComicBubbles && imgWrap) {
+      window.SimComicBubbles.mountBubbles(imgWrap, p);
+    }
     body.querySelector(".comic-book-cap").textContent = p.caption || "";
 
     if (nav) nav.classList.remove("hidden");
@@ -993,7 +998,12 @@ function wireAiCompanion() {
         return;
       }
       const p = comicBook.panels[comicBook.index];
-      if (p) tradeAiCtrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
+      if (p) {
+        const spoken = (window.SimComicBubbles
+          ? window.SimComicBubbles.extractBubbles(p).map((b) => b.text).join("。")
+          : (p.dialogue || "")).trim();
+        tradeAiCtrl.speak(spoken || (p.caption || "").trim(), "speaking");
+      }
     });
   }
   document.addEventListener("keydown", (e) => {

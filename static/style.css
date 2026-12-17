@@ -97,9 +97,11 @@ button.user-link,a.user-link{
 }
 button.user-link:hover{color:#93c5fd}
 
-/* ---- curriculum / learn ---- */
-.learn-layout{display:grid;grid-template-columns:1fr 280px;gap:12px;align-items:start}
-@media(max-width:960px){.learn-layout{grid-template-columns:1fr}}
+/* ---- curriculum / learn (Full-width cinema layout so manga isn't squeezed) ---- */
+.learn-layout{display:grid;grid-template-columns:1fr;gap:14px;align-items:start}
+body.learn-wide-mode .workspace-shell{max-width:1680px;grid-template-columns:minmax(0,1fr)!important}
+body.learn-wide-mode #aiSidebar{display:none}
+body.manga-fs-lock{overflow:hidden}
 .learn-subtabs{margin:0 0 14px}
 .learn-pane{line-height:1.65}
 .md-body h1{font-size:20px;margin:0 0 14px}
@@ -198,7 +200,8 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .ai-avatar-stage .avatar-frame.comic-cutscene-pan{animation:comicCutscenePan 4.5s ease-out forwards}
 /* ---- In-Panel Manga Speech Bubble & Simulated Tablet Card ---- */
 @keyframes comicBubblePop{0%{opacity:0;transform:scale(.88)}100%{opacity:1;transform:scale(1)}}
-.comic-bubble{position:absolute;top:12px;right:10px;max-width:58%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px;padding:7px 12px;font-size:12px;font-weight:800;line-height:1.4;box-shadow:3px 3px 0 rgba(15,23,42,.88);z-index:5;pointer-events:none;animation:comicBubblePop .22s ease-out}
+.comic-bubble{position:absolute;top:12px;right:10px;max-width:58%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px;padding:7px 12px;font-size:12px;font-weight:800;line-height:1.4;box-shadow:3px 3px 0 rgba(15,23,42,.88);z-index:8;pointer-events:auto;cursor:grab;user-select:none;touch-action:none;animation:comicBubblePop .22s ease-out}
+.comic-bubble.dragging{cursor:grabbing;box-shadow:6px 6px 0 rgba(15,23,42,.95)}
 .comic-bubble::before{content:"";position:absolute;left:-10px;top:52%;width:0;height:0;border-top:7px solid transparent;border-bottom:7px solid transparent;border-right:10px solid #0f172a;transform:translateY(-50%)}
 .comic-bubble::after{content:"";position:absolute;left:-6px;top:52%;width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-right:8px solid #fff;transform:translateY(-50%)}
 .comic-bubble.warn{background:#fef2f2;border-color:#dc2626;color:#991b1b}
@@ -212,19 +215,34 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .comic-card-title{font-weight:700;color:#7dd3fc;font-size:11px}
 .comic-card-val{font-weight:700;color:#fff;font-size:12px;margin-top:2px}
 .ai-fs-bg .comic-tablet-card{left:24px;right:auto;bottom:210px;font-size:13px;padding:9px 14px}
-/* ---- 3D Page-Turning Manga Book Reader Modal ---- */
-.comic-modal-box{width:min(860px,95vw);max-height:92vh;overflow-y:auto}
+/* ---- Full-Viewport Cinema Manga Book Reader Modal & Textbook Fullscreen ---- */
+#comicStripModal{z-index:65}
+.comic-modal-box{width:min(1600px,98vw);height:95vh;max-height:95vh;display:flex;flex-direction:column;padding:14px 20px;overflow-y:auto}
+.comic-modal-box .comic-book-stage{flex:1;min-height:0;display:flex;flex-direction:column}
+.comic-modal-box .comic-page-card{flex:1;min-height:0;display:flex;flex-direction:column;background:#070b11}
+.comic-modal-box .comic-book-img-wrap,.lesson-manga-wrap.is-fullscreen .comic-book-img-wrap{aspect-ratio:16/9;max-height:calc(100vh - 220px);width:auto;max-width:100%;margin:0 auto;flex:1;min-height:240px}
+.lesson-manga-wrap.is-fullscreen{position:fixed;inset:0;z-index:68;margin:0;background:#06090f;padding:14px 24px;display:flex;flex-direction:column;justify-content:space-between;overflow-y:auto}
+.lesson-manga-wrap.is-fullscreen .comic-book-stage{flex:1;min-height:0;display:flex;flex-direction:column}
+.lesson-manga-wrap.is-fullscreen .comic-page-card{flex:1;min-height:0;display:flex;flex-direction:column;background:#070b11}
+.lesson-manga-wrap.is-fullscreen .ppt-stage-grid{flex:1;min-height:0}
+.lesson-manga-wrap.is-fullscreen .ppt-anime-side .comic-book-img-wrap{width:100%;height:100%;max-height:calc(100vh - 220px)}
 .comic-book-stage{perspective:1500px;overflow:hidden;padding:4px 2px}
 .comic-page-card{background:#0b0f14;border:3px solid #e2e8f0;border-radius:12px;overflow:hidden;box-shadow:6px 6px 0 rgba(0,0,0,.65);transform-origin:left center;backface-visibility:hidden}
 @keyframes comicFlipNext{0%{transform:rotateY(-78deg) scale(.96);opacity:.25;filter:brightness(.7)}55%{transform:rotateY(6deg) scale(1.01);opacity:1}100%{transform:rotateY(0) scale(1);opacity:1;filter:brightness(1)}}
 @keyframes comicFlipPrev{0%{transform:rotateY(78deg) scale(.96);opacity:.25;filter:brightness(.7)}55%{transform:rotateY(-6deg) scale(1.01);opacity:1}100%{transform:rotateY(0) scale(1);opacity:1;filter:brightness(1)}}
 .comic-page-card.flip-next{transform-origin:left center;animation:comicFlipNext .52s cubic-bezier(.22,.61,.36,1)}
 .comic-page-card.flip-prev{transform-origin:right center;animation:comicFlipPrev .52s cubic-bezier(.22,.61,.36,1)}
+.manga-chapter-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 14px;background:#0f172a;border-bottom:2px solid #334155;font-size:13px;font-weight:700;color:#f8fafc;flex-wrap:wrap}
+.manga-loc-pill{font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:rgba(250,204,21,.16);border:1px solid rgba(250,204,21,.45);color:#fde047}
 .comic-book-img-wrap{position:relative;aspect-ratio:16/9;background:#111827;overflow:hidden;display:flex;align-items:center;justify-content:center}
-.comic-book-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.comic-book-img-wrap img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
 .comic-page-loading{color:#94a3b8;font-size:14px;text-align:center;padding:36px 16px}
-.comic-panel-num{position:absolute;top:12px;left:12px;background:#facc15;color:#0f172a;font-weight:800;font-size:13px;padding:4px 11px;border:2.5px solid #0f172a;border-radius:8px;box-shadow:2px 2px 0 rgba(15,23,42,.8)}
-.comic-book-speech{position:absolute;right:16px;bottom:16px;max-width:66%;background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px 16px 4px 16px;padding:9px 14px;font-size:15px;font-weight:800;line-height:1.45;box-shadow:4px 4px 0 rgba(15,23,42,.88)}
+.comic-book-speech{position:absolute;max-width:min(270px,42%);background:#fff;color:#0f172a;border:2.5px solid #0f172a;border-radius:16px;padding:7px 12px;font-size:14.5px;font-weight:800;line-height:1.4;box-shadow:4px 4px 0 rgba(15,23,42,.88);cursor:grab;user-select:none;touch-action:none;z-index:6;display:inline-flex;align-items:flex-start;gap:6px;transition:box-shadow .12s}
+.comic-book-speech.speaker-student{border-radius:16px 16px 16px 4px;background:#f0f9ff;border-color:#0284c7}
+.comic-book-speech.speaker-mentor{border-radius:16px 16px 4px 16px;background:#fff}
+.comic-book-speech.dragging{cursor:grabbing;z-index:16;box-shadow:7px 7px 0 rgba(15,23,42,.95)}
+.bubble-seq{flex-shrink:0;width:18px;height:18px;border-radius:999px;background:#0f172a;color:#facc15;font-size:11px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}
+@media(max-width:640px){.comic-book-speech{max-width:58%;font-size:12.5px;padding:6px 10px}}
 .comic-book-cap{padding:12px 16px;font-size:14px;line-height:1.55;color:#f1f5f9;background:#111827;border-top:2.5px solid #334155}
 .comic-nav-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;flex-wrap:wrap}
 .comic-nav-mid{display:flex;flex-direction:column;align-items:center;gap:6px}

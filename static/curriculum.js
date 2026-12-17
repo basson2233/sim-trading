@@ -261,6 +261,7 @@ function renderUniverseChips(matched) {
 
 function showLearnPane(name) {
   stopLessonVoice();
+  if (name !== "lesson") toggleLessonFullscreen(false);
   CURRICULUM.pane = name;
   $$("#learnSubtabs button").forEach((b) => b.classList.toggle("on", b.dataset.learn === name));
   $("#learnLesson").classList.toggle("hidden", name !== "lesson");
@@ -277,7 +278,21 @@ const lessonBook = {
   isHistorical: false,
   latestId: null,
   voiceHooked: false,
+  fullscreen: false,
 };
+
+function toggleLessonFullscreen(force) {
+  const wrap = $("#lessonMangaWrap");
+  const next = typeof force === "boolean" ? force : !lessonBook.fullscreen;
+  lessonBook.fullscreen = wrap ? next : false;
+  if (wrap) wrap.classList.toggle("is-fullscreen", lessonBook.fullscreen);
+  document.body.classList.toggle("manga-fs-lock", lessonBook.fullscreen);
+  const topBtn = $("#learnTopFsBtn");
+  const innerBtn = $("#lessonFsBtn");
+  [topBtn, innerBtn].filter(Boolean).forEach((b) => {
+    b.textContent = lessonBook.fullscreen ? "✕ 退出全屏 (Esc)" : "⛶ 全屏看漫畫";
+  });
+}
 
 function getLessonVoiceCtrl() {
   return (typeof window.getTradeAiCtrl === "function") ? window.getTradeAiCtrl() : null;
@@ -345,6 +360,20 @@ function renderLessonMangaPage(idx, flipDir) {
     ? `<img src="${esc(p.image_url)}" alt="">`
     : `<div class="comic-page-loading">🎨 正在繪製第 ${lessonBook.index + 1} 頁${isPpt ? "研討室 PPT 講解圖" : "真實劇情插圖"}…</div>`;
 
+  const cleanLoc = window.SimComicBubbles ? window.SimComicBubbles.cleanLocation(p.location || "") : (p.location || "");
+  const chapterLoc = cleanLoc ? `<span class="manga-loc-pill">📍 ${esc(cleanLoc)}</span>` : "";
+  const chapterBarHtml =
+    `<div class="manga-chapter-bar">` +
+      `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
+        `<span>${isPpt ? "📊" : "🎬"} ${esc(p.title || ("第 " + (lessonBook.index + 1) + " 頁"))}</span>` +
+        chapterLoc +
+      `</div>` +
+      `<div style="display:flex;align-items:center;gap:8px">` +
+        `<span class="muted" style="font-size:11px;font-weight:500">🖐️ 對話泡泡可拖動</span>` +
+        `<button type="button" id="lessonFsBtn" class="btn ghost small">${lessonBook.fullscreen ? "✕ 退出全屏 (Esc)" : "⛶ 全屏看漫畫"}</button>` +
+      `</div>` +
+    `</div>`;
+
   if (isPpt) {
     const slide = p.ppt_slide;
     const mLeft = slide.metric_left;
@@ -358,13 +387,10 @@ function renderLessonMangaPage(idx, flipDir) {
     const bulletsHtml = (slide.bullets || []).map((b) => `<li>${esc(b)}</li>`).join("");
 
     card.innerHTML =
+      chapterBarHtml +
       `<div class="ppt-stage-grid">` +
         `<div class="ppt-anime-side">` +
-          `<div class="comic-book-img-wrap">` +
-            imgHtml +
-            `<span class="comic-panel-num">📊 PPT 課堂 · 第 ${lessonBook.index + 1} 頁</span>` +
-          `</div>` +
-          `<div class="ppt-mentor-bubble"></div>` +
+          `<div class="comic-book-img-wrap">${imgHtml}</div>` +
         `</div>` +
         `<div class="ppt-slide-card">` +
           `<div class="ppt-deck-bar"><span>📈 ${esc(slide.deck_tag || "長期投資核心課件")}</span><span>SLIDE ${lessonBook.index + 1}</span></div>` +
@@ -377,29 +403,29 @@ function renderLessonMangaPage(idx, flipDir) {
         `<div class="lesson-manga-cap"></div>` +
         (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
       `</div>`;
-    card.querySelector(".ppt-mentor-bubble").textContent = `👩‍🏫 ${p.dialogue || p.caption || ""}`;
+    const imgWrap = card.querySelector(".comic-book-img-wrap");
+    if (window.SimComicBubbles && imgWrap) window.SimComicBubbles.mountBubbles(imgWrap, p);
     card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
     if (p.key_point) {
       card.querySelector(".lesson-key-point").textContent = `📌 長期投資重點：${p.key_point}`;
     }
   } else {
-    const locBadge = p.location ? `🎬 ${p.location} · ` : "";
     card.innerHTML =
-      `<div class="comic-book-img-wrap">` +
-        imgHtml +
-        `<span class="comic-panel-num">${esc(locBadge + (p.title || ("第 " + (lessonBook.index + 1) + " 頁")))}</span>` +
-        `<div class="comic-book-speech"></div>` +
-      `</div>` +
+      chapterBarHtml +
+      `<div class="comic-book-img-wrap">${imgHtml}</div>` +
       `<div class="lesson-manga-notes">` +
         `<div class="lesson-manga-cap"></div>` +
         (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
       `</div>`;
-    card.querySelector(".comic-book-speech").textContent = p.dialogue || p.caption || "";
+    const imgWrap = card.querySelector(".comic-book-img-wrap");
+    if (window.SimComicBubbles && imgWrap) window.SimComicBubbles.mountBubbles(imgWrap, p);
     card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
     if (p.key_point) {
       card.querySelector(".lesson-key-point").textContent = `📌 本頁重點：${p.key_point}`;
     }
   }
+  const innerFsBtn = $("#lessonFsBtn");
+  if (innerFsBtn) innerFsBtn.addEventListener("click", () => toggleLessonFullscreen());
 
   const counter = $("#lessonPageCounter");
   const dots = $("#lessonPageDots");
@@ -450,8 +476,8 @@ function paintAiLessonView(ai, levels, generating) {
   lessonBook.loadingMap = {};
 
   const mangaReaderHtml = pages.length
-    ? `<div class="lesson-manga-wrap">` +
-        `<h2 style="margin:4px 0 8px;font-size:18px">${esc(ai.title || "")}</h2>` +
+    ? `<div id="lessonMangaWrap" class="lesson-manga-wrap${lessonBook.fullscreen ? " is-fullscreen" : ""}">` +
+        `<div class="lesson-manga-head-title"><h2 style="margin:4px 0 8px;font-size:18px">${esc(ai.title || "")}</h2></div>` +
         `<div id="lessonComicStage" class="comic-book-stage"><div id="lessonComicCard" class="comic-page-card"></div></div>` +
         `<div class="comic-nav-bar">` +
           `<button type="button" id="lessonPrevBtn" class="btn ghost">◀ 上一頁</button>` +
@@ -517,10 +543,13 @@ function paintAiLessonView(ai, levels, generating) {
         }
         const p = lessonBook.pages[lessonBook.index];
         if (p) {
+          const spoken = (window.SimComicBubbles
+            ? window.SimComicBubbles.extractBubbles(p).map((b) => b.text).join("。")
+            : (p.dialogue || "")).trim();
           const slideText = (p.mode === "ppt" && p.ppt_slide && Array.isArray(p.ppt_slide.bullets))
             ? ("。" + p.ppt_slide.bullets.join("。"))
             : "";
-          ctrl.speak(((p.dialogue || p.caption || "").trim() + slideText), "speaking");
+          ctrl.speak(((spoken || p.caption || "").trim() + slideText), "speaking");
         }
       });
     }
@@ -1136,6 +1165,33 @@ function wireCurriculum() {
       showLearnPane(b.dataset.learn);
     });
   }
+  const topFs = $("#learnTopFsBtn");
+  if (topFs) {
+    topFs.addEventListener("click", () => {
+      if (CURRICULUM.pane !== "lesson") showLearnPane("lesson");
+      if (!$("#lessonMangaWrap")) {
+        toast("請先生成或打開一期 AI 漫畫教材");
+        return;
+      }
+      toggleLessonFullscreen();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    const learnTab = $("#tab-learn");
+    if (!learnTab || learnTab.classList.contains("hidden") || CURRICULUM.pane !== "lesson") return;
+    if (!lessonBook.pages.length) return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "Escape" && lessonBook.fullscreen) {
+      toggleLessonFullscreen(false);
+    } else if (e.key === "ArrowRight" && lessonBook.index + 1 < lessonBook.pages.length) {
+      stopLessonVoice();
+      renderLessonMangaPage(lessonBook.index + 1, "next");
+    } else if (e.key === "ArrowLeft" && lessonBook.index > 0) {
+      stopLessonVoice();
+      renderLessonMangaPage(lessonBook.index - 1, "prev");
+    }
+  });
   document.body.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-learn-sym]");
     if (!chip) return;
