@@ -658,4 +658,166 @@ def test_bubble_stage_direction_stripping_multi_split_and_location_clean(feed):
             assert len(b["text"]) <= 22 and "主角（" not in b["text"]
 
 
+def test_comic_strip_uses_only_recent_10_conversations(feed, monkeypatch):
+    """Verify /api/me/story-context and /api/ai/comic-strip strictly use only the latest 10 conversations
+    and exclude earlier conversations and pre-window trades."""
+    import json as _json
+    import time as _time
+
+    c = _authed_client(feed)
+
+    # Turns 1-3: early conversations + an early JPM trade that must be excluded once >10 turns exist
+    assert c.post("/api/ai/chat", json={"message": "買入 2 股 JPM"}).status_code == 200
+    assert c.post("/api/ai/chat", json={"message": "早期對話2：討論 EARLY_TOPIC_ORCL 走勢"}).status_code == 200
+    assert c.post("/api/ai/chat", json={"message": "早期對話3：繼續問 EARLY_TOPIC_ORCL"}).status_code == 200
+    _time.sleep(0.03)
+
+    # Turns 4-13: the most recent 10 conversations
+    for i in range(1, 11):
+        r = c.post("/api/ai/chat", json={"message": f"最近對話第{i}次：想了解 NEW_TOPIC_NVDA 長線估值"})
+        assert r.status_code == 200
+
+    story = c.get("/api/me/story-context").json()
+    assert story["recent_turn_count"] == 10
+    assert len(story["recent_conversations"]) == 20
+    all_story_text = "\n".join(m["text"] for m in story["recent_conversations"])
+    assert "EARLY_TOPIC_ORCL" not in all_story_text
+    assert "JPM" not in all_story_text
+    assert all(t.get("symbol") != "JPM" for t in story["recent_trades"])
+    assert "最近對話第1次" in all_story_text and "最近對話第10次" in all_story_text
+
+    # Capture LLM payload for /api/ai/comic-strip
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    recorded_bodies = []
+
+    class FakeResp:
+        def __init__(self, obj):
+            self.status_code = 200
+            self._obj = obj
+
+        def json(self):
+            return {"choices": [{"message": {"content": _json.dumps(self._obj, ensure_ascii=False)}}]}
+
+    comic_reply = {
+        "title": "NVDA 长线估值课堂",
+        "lesson": "只聚焦最近 10 次讨论的 NVDA 估值问题。",
+        "panels": [
+            {
+                "title": "第 1 格",
+                "caption": "课堂上讨论最近十次聊到的 NVDA 估值。",
+                "bubbles": [{"speaker": "student", "text": "NVDA 长线估值怎么看？"}],
+                "visual_prompt": "university classroom discussion",
+            },
+            {
+                "title": "第 2 格",
+                "caption": "老师讲解估值与增长匹配度。",
+                "bubbles": [{"speaker": "mentor", "text": "看盈利增速和现金流。"}],
+                "visual_prompt": "mentor pointing at whiteboard chart",
+            },
+            {
+                "title": "第 3 格",
+                "caption": "学生总结纪律。",
+                "bubbles": [{"speaker": "student", "text": "我明白了！"}],
+                "visual_prompt": "student taking notes at sunset",
+            },
+        ],
+    }
+
+    def fake_post(url, **kw):
+        body = kw.get("json") or {}
+        if "chat/completions" in str(url):
+            recorded_bodies.append(body)
+        return FakeResp(comic_reply)
+
+    monkeypatch.setattr("requests.post", fake_post)
+    strip = c.post("/api/ai/comic-strip", json={"gender": "female"}).json()
+    assert strip["ok"] is True
+
+    comic_call = next(
+        b for b in recorded_bodies
+        if b.get("messages") and "recent_10_dialogues" in (b["messages"][0].get("content") or "")
+    )
+    user_payload_str = comic_call["messages"][1]["content"]
+    user_payload = _json.loads(user_payload_str)
+    assert len(user_payload["recent_10_dialogues"]) == 10
+    assert "EARLY_TOPIC_ORCL" not in user_payload_str
+    assert "JPM" not in _json.dumps(user_payload["recent_trades"])
+    assert "最近對話第1次" in user_payload_str and "最近對話第10次" in user_payload_str
+
+
+def test_ai_quiz_manga_ppt_hint_no_spoiler_and_caching(feed):
+    """Verify POST /api/me/ai-lesson/quiz/hint generates a Manga-Style PPT hint without leaking the
+    answer key, caches subsequent lookups, persists lazy hint artwork, and supports static quiz stems."""
+    from app.ai_lessons import _strip_answer_spoiler
+
+    # Verify anti-spoiler sanitizer removes direct answer-letter leaks
+    sanitized = _strip_answer_spoiler("这道题答案是 B，直接选B就能过。", "B")
+    assert "答案是 B" not in sanitized and "选B" not in sanitized
+
+    c = _authed_client(feed)
+    lesson = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    q0 = lesson["quiz"]["questions"][0]
+
+    # 1. First request generates and caches Manga-Style PPT hint
+    r1 = c.post(
+        "/api/me/ai-lesson/quiz/hint",
+        json={"lesson_id": lesson["id"], "question_id": q0["id"], "question_num": 1},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["ok"] is True and d1["cached"] is False
+    assert d1["lesson_id"] == lesson["id"]
+    hint = d1["hint"]
+    assert hint["mode"] == "ppt"
+    assert isinstance(hint["bubbles"], list) and len(hint["bubbles"]) >= 1
+    assert isinstance(hint["ppt_slide"], dict) and len(hint["ppt_slide"]["bullets"]) >= 2
+    assert "answer" not in hint
+
+    # 2. Second request hits persistent DB cache
+    r2 = c.post(
+        "/api/me/ai-lesson/quiz/hint",
+        json={"lesson_id": lesson["id"], "question_id": q0["id"], "question_num": 1},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+
+    # 3. Lazy artwork attach persists hint image_url in ai_lessons.hints_json
+    pg_res = c.post(
+        "/api/ai/comic-page",
+        json={
+            "visual_prompt": hint["visual_prompt"],
+            "page_num": 1,
+            "scene_mode": "ppt",
+            "record_kind": "quiz_hint",
+            "record_id": lesson["id"],
+            "question_id": q0["id"],
+        },
+    ).json()
+    assert pg_res["ok"] is True and pg_res["image_url"]
+
+    d3 = c.post(
+        "/api/me/ai-lesson/quiz/hint",
+        json={"lesson_id": lesson["id"], "question_id": q0["id"], "question_num": 1},
+    ).json()
+    assert d3["cached"] is True
+    assert d3["hint"]["image_url"] == pg_res["image_url"]
+
+    # 4. Static / standalone curriculum quiz questions also receive a Manga-Style PPT hint
+    r4 = c.post(
+        "/api/me/ai-lesson/quiz/hint",
+        json={
+            "question_id": "static-q1",
+            "question_num": 1,
+            "stem": "為什麼要分散投資？",
+            "choices": [{"key": "A", "text": "集中一隻"}, {"key": "B", "text": "降低單一風險"}],
+        },
+    )
+    assert r4.status_code == 200
+    d4 = r4.json()
+    assert d4["ok"] is True and d4["hint"]["mode"] == "ppt"
+    assert len(d4["hint"]["ppt_slide"]["bullets"]) >= 2
+
+
+
 

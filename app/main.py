@@ -34,11 +34,13 @@ from .ai_agent import (
 from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .ai_lessons import (
     LEVELS as LESSON_LEVELS,
+    attach_quiz_hint_image,
     attach_rendered_page_image,
     claim_ai_recommendation_boost,
     delete_user_ai_library_item,
     ensure_lesson_schema,
     generate_lesson_from_comic,
+    generate_quiz_question_hint,
     get_hydrated_recommendations,
     get_latest_lesson,
     get_user_ai_library_item,
@@ -653,11 +655,12 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         record_kind: Optional[str] = ""
         record_id: Optional[int] = None
         page_index: Optional[int] = None
+        question_id: Optional[str] = ""
 
     @app.post("/api/ai/comic-strip")
     def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
         """Generate an AI-decided multi-page (3-8 pages) FinTech educational comic book from real trades & chats."""
-        story = guard(build_user_story_context, engine, user["username"], 15)
+        story = guard(build_user_story_context, engine, user["username"], 10)
         comic = generate_educational_comic_strip(story, gender="female")
         if isinstance(comic, dict) and comic.get("ok"):
             comic_id = save_comic_record(engine.db, user["username"], comic)
@@ -673,6 +676,13 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     class AiQuizSubmitIn(BaseModel):
         answers: dict
         lesson_id: Optional[int] = None
+
+    class AiQuizHintIn(BaseModel):
+        question_id: str
+        question_num: int = 1
+        lesson_id: Optional[int] = None
+        stem: Optional[str] = ""
+        choices: Optional[list[dict]] = None
 
     class QuickBuyIn(BaseModel):
         symbol: str
@@ -691,7 +701,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/me/ai-lesson/generate")
     def regenerate_ai_lesson(user=Depends(current_user)):
         """Generate a lesson + quiz + 3 stock recommendations right now from the latest story context."""
-        story = guard(build_user_story_context, engine, user["username"], 15)
+        story = guard(build_user_story_context, engine, user["username"], 10)
         lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story)
         schedule_gcs_sync(db_path)
         return {
@@ -715,6 +725,25 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             **attempt,
             "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
         }
+
+    @app.post("/api/me/ai-lesson/quiz/hint")
+    def get_my_ai_quiz_hint(body: AiQuizHintIn, user=Depends(current_user)):
+        """Generate (or load cached) non-spoiler Manga-Style PPT hint for a quiz question."""
+        try:
+            res = generate_quiz_question_hint(
+                engine.db,
+                user["username"],
+                question_id=body.question_id,
+                question_num=body.question_num,
+                lesson_id=body.lesson_id,
+                stem=body.stem or "",
+                choices=body.choices,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not res.get("cached"):
+            schedule_gcs_sync(db_path)
+        return res
 
     @app.post("/api/me/ai-lesson/recommend")
     def refresh_ai_recommendations(user=Depends(current_user)):
@@ -809,6 +838,20 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             )
             if attached:
                 schedule_gcs_sync(db_path)
+        elif (
+            body.record_kind == "quiz_hint"
+            and body.record_id is not None
+            and body.question_id
+        ):
+            attached = attach_quiz_hint_image(
+                engine.db,
+                user["username"],
+                int(body.record_id),
+                str(body.question_id),
+                img_url,
+            )
+            if attached:
+                schedule_gcs_sync(db_path)
         return res
 
     @app.get("/api/ai/avatar-image/{token}")
@@ -871,7 +914,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         return {"ok": True, "deleted": deleted}
 
     @app.get("/api/me/story-context")
-    def my_story_context(limit: int = Query(15, ge=1, le=50), user=Depends(current_user)):
+    def my_story_context(limit: int = Query(10, ge=1, le=50), user=Depends(current_user)):
         """Return structured portfolio + recent trades + AI chat history (for comic generation / AI review)."""
         return guard(build_user_story_context, engine, user["username"], limit)
 

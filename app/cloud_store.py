@@ -207,6 +207,61 @@ def get_recent_chat_history(db: Any, username: str, limit: int = 20) -> list[dic
     ]
 
 
+def group_recent_chat_turns(
+    messages: list[dict[str, Any]],
+    max_turns: int = 10,
+) -> tuple[list[list[dict[str, Any]]], float | None]:
+    """Group chronological chat messages into conversation turns and keep only the latest `max_turns`.
+
+    Returns ``(kept_turns, excluded_cutoff_ts)`` where ``excluded_cutoff_ts`` is the epoch timestamp
+    of the most recent message excluded before the window (or ``None`` if no messages were excluded
+    or timestamp parsing failed).
+    """
+    if max_turns <= 0:
+        return [], None
+
+    turns: list[list[dict[str, Any]]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "user":
+            turns.append([m])
+        elif role == "assistant":
+            if turns and len(turns[-1]) == 1 and turns[-1][0].get("role") == "user":
+                turns[-1].append(m)
+            else:
+                turns.append([m])
+        else:
+            turns.append([m])
+
+    if len(turns) <= max_turns:
+        return turns, None
+
+    excluded = turns[:-max_turns]
+    kept = turns[-max_turns:]
+    excluded_cutoff_ts: float | None = None
+    last_excluded = excluded[-1][-1] if excluded and excluded[-1] else None
+    if isinstance(last_excluded, dict) and last_excluded.get("created_at"):
+        try:
+            excluded_cutoff_ts = datetime.fromisoformat(str(last_excluded["created_at"])).timestamp()
+        except Exception:  # noqa: BLE001
+            excluded_cutoff_ts = None
+    return kept, excluded_cutoff_ts
+
+
+def get_recent_chat_turns(
+    db: Any,
+    username: str,
+    max_turns: int = 10,
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], float | None]:
+    """Fetch only the latest `max_turns` conversation turns (flattened messages, grouped turns, cutoff ts)."""
+    raw = get_recent_chat_history(db, username, limit=max(max_turns * 3, 40))
+    turns, cutoff_ts = group_recent_chat_turns(raw, max_turns=max_turns)
+    flat = [m for t in turns for m in t]
+    return flat, turns, cutoff_ts
+
+
 def delete_chat_messages(db: Any, username: str, message_ids: list[int]) -> int:
     """Delete specific chat message IDs belonging strictly to `username`."""
     ensure_chat_schema(db)

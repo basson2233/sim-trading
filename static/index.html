@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261217e">
+<link rel="stylesheet" href="/static/style.css?v=20261217g">
 </head>
 <body>
 <header class="topbar">
@@ -168,7 +168,7 @@
     <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
       <button type="button" id="tradeHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="tradeLibraryBtn" class="btn ghost small" title="查看歷史投資漫畫與 AI 漫畫教材">📚 生成記錄</button>
-      <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成多頁財商教育漫畫">📖 投資漫畫</button>
+      <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你最近 10 次對話內容生成多頁財商教育漫畫">📖 投資漫畫</button>
       <button type="button" id="tradeCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
       <button type="button" id="tradeAiFsBtn" class="btn ghost small" title="全屏互動 (F)">⛶ 全屏</button>
@@ -216,7 +216,7 @@
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
       <button type="button" id="fsHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
       <button type="button" id="fsLibraryBtn" class="btn ghost small" title="查看歷史投資漫畫與 AI 漫畫教材">📚 生成記錄</button>
-      <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成投資教育漫畫">📖 投資漫畫</button>
+      <button type="button" id="fsComicStripBtn" class="btn ghost small" title="根據最近 10 次對話生成投資教育漫畫">📖 投資漫畫</button>
       <button type="button" id="fsCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
       <button type="button" id="fsStopSpeakBtn" class="btn small stop-voice hidden" title="立即停止當前播放中的語音">⏹️ 停止語音</button>
@@ -267,7 +267,7 @@
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px">
       <div>
         <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰課堂漫畫</h2>
-        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 根據你的真實交易與對話自動決定頁數並繪製</div>
+        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 僅根據你最近 10 次對話內容自動決定頁數並繪製</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" id="comicLibraryBtn" class="btn ghost small">📚 歷史記錄</button>
@@ -420,8 +420,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261217e"></script>
-<script src="/static/app.js?v=20261217e"></script>
-<script src="/static/curriculum.js?v=20261217e"></script>
+<script src="/static/ai-agent.js?v=20261217g"></script>
+<script src="/static/app.js?v=20261217g"></script>
+<script src="/static/curriculum.js?v=20261217g"></script>
 </body>
 </html>

@@ -75,7 +75,7 @@ def ensure_lesson_schema(db: Any) -> None:
         "CREATE TABLE IF NOT EXISTS ai_lessons ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, level INTEGER NOT NULL, "
         "title TEXT NOT NULL, markdown TEXT NOT NULL, comic_title TEXT, created_at TEXT NOT NULL, "
-        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT)"
+        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT, hints_json TEXT)"
     )
     cols = {r[1] for r in db.execute("PRAGMA table_info(ai_lessons)").fetchall()}
     if "quiz_json" not in cols:
@@ -86,6 +86,8 @@ def ensure_lesson_schema(db: Any) -> None:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN pages_json TEXT")
     if "director_note" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN director_note TEXT")
+    if "hints_json" not in cols:
+        db.execute("ALTER TABLE ai_lessons ADD COLUMN hints_json TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_lessons_user ON ai_lessons(username, id)")
 
     db.execute(
@@ -1250,12 +1252,20 @@ def _agent1_plan_curriculum_story(
     cfg: dict[str, Any],
 ) -> dict[str, Any]:
     """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a grounded story + PPT outline."""
+    from .cloud_store import group_recent_chat_turns
+
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
     levels_desc = "；".join(
         f"Lv.{l['level']} {l['name']}（{l['topic']} -> 长期重点：{_LEVEL_LONG_TERM_CONCEPTS[l['level']]}）"
         for l in LEVELS
     )
+    recent_turns, _ = group_recent_chat_turns(story.get("recent_conversations") or [], max_turns=10)
+    recent_chats_flat = [
+        {"role": c.get("role"), "text": str(c.get("text") or "")[:100]}
+        for turn_msgs in recent_turns
+        for c in turn_msgs
+    ]
     payload = json.dumps(
         {
             "previous_level": prev_level,
@@ -1266,10 +1276,7 @@ def _agent1_plan_curriculum_story(
             "positions": positions[:6],
             "held_symbols": sorted(held_set),
             "recent_trades": (story.get("recent_trades") or [])[:6],
-            "recent_chats": [
-                {"role": c.get("role"), "text": str(c.get("text") or "")[:80]}
-                for c in (story.get("recent_conversations") or [])[-6:]
-            ],
+            "recent_chats": recent_chats_flat,
         },
         ensure_ascii=False,
         default=str,
@@ -1600,6 +1607,289 @@ def submit_ai_lesson_quiz(db: Any, username: str, answers: dict[str, Any], lesso
         (json.dumps(attempt, ensure_ascii=False), lesson_id, username),
     )
     return attempt
+
+
+_SPOILER_PATTERNS = (
+    re.compile(r"(?:正确)?(?:答案|正确选项|应该选|直接选|建议选|请选|选对)\s*(?:是|为|：|:)?\s*[A-Da-d](?![A-Za-z0-9])", re.I),
+    re.compile(r"选\s*[A-Da-d]\s*(?:项|选项|即可|就对|正确)", re.I),
+    re.compile(r"(?:选项|答案)\s*[A-Da-d]\s*(?:是|为)?(?:正确|对的)", re.I),
+)
+
+
+def _strip_answer_spoiler(text: str, correct_key: str = "") -> str:
+    """Remove any direct answer-letter leaks (e.g. '选B' / '答案是A') from quiz hint strings."""
+    s = str(text or "").strip()
+    for pat in _SPOILER_PATTERNS:
+        s = pat.sub("先思考底层逻辑", s)
+    if correct_key and len(correct_key) == 1 and correct_key.upper() in "ABCD":
+        k = correct_key.upper()
+        s = re.sub(rf"(?<![A-Za-z0-9])[（(]?\s*{k}\s*[）)]?(?=(?:项|选项|正确|就对|最合理))", "对应选项", s, flags=re.I)
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
+def generate_quiz_question_hint(
+    db: Any,
+    username: str,
+    *,
+    question_id: str,
+    question_num: int = 1,
+    lesson_id: int | None = None,
+    stem: str = "",
+    choices: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Generate (and cache) a non-spoiler Manga-Style PPT hint card for a single quiz question."""
+    ensure_lesson_schema(db)
+    qid = str(question_id or "").strip()
+    qnum = max(1, int(question_num or 1))
+    if not qid:
+        raise ValueError("缺少題目 ID，無法生成提示")
+
+    row = None
+    if lesson_id is not None:
+        row = db.execute(
+            "SELECT id, level, title, quiz_json, hints_json FROM ai_lessons WHERE id = ? AND username = ?",
+            (int(lesson_id), username),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT id, level, title, quiz_json, hints_json FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
+            (username,),
+        ).fetchone()
+
+    resolved_lesson_id: int | None = None
+    hints_map: dict[str, Any] = {}
+    matched_q: dict[str, Any] | None = None
+    lesson_title = "美股基本面与风险管理"
+    lv = 1
+
+    if row:
+        row_id, row_lv, row_title, quiz_raw, hints_raw = row[0], row[1], row[2], row[3], row[4]
+        try:
+            parsed_hints = json.loads(hints_raw or "{}")
+            if isinstance(parsed_hints, dict):
+                hints_map = parsed_hints
+        except Exception:  # noqa: BLE001
+            hints_map = {}
+
+        quiz_list: list[dict[str, Any]] = []
+        if quiz_raw:
+            try:
+                parsed_q = json.loads(quiz_raw)
+                if isinstance(parsed_q, list):
+                    quiz_list = parsed_q
+            except Exception:  # noqa: BLE001
+                quiz_list = []
+
+        for q in quiz_list:
+            if isinstance(q, dict) and str(q.get("id") or "") == qid:
+                matched_q = q
+                break
+
+        if matched_q is not None:
+            resolved_lesson_id = int(row_id)
+            lv = max(1, min(5, int(row_lv or 1)))
+            lesson_title = str(row_title or "AI 专属教材").strip()
+            cached = hints_map.get(qid)
+            if isinstance(cached, dict) and isinstance(cached.get("ppt_slide"), dict):
+                return {"ok": True, "cached": True, "lesson_id": resolved_lesson_id, "hint": cached}
+
+    if matched_q is not None:
+        q_stem = str(matched_q.get("stem") or "").strip()
+        q_choices = list(matched_q.get("choices") or [])
+        correct_key = str(matched_q.get("answer") or "").strip().upper()
+        internal_explain = _strip_answer_spoiler(str(matched_q.get("explain") or ""), correct_key)
+    else:
+        q_stem = str(stem or "").strip()
+        q_choices = [c for c in (choices or []) if isinstance(c, dict)]
+        correct_key = ""
+        internal_explain = ""
+
+    if not q_stem:
+        raise ValueError("缺少題目內容，無法生成提示")
+
+    concept_clue = (
+        internal_explain[:54]
+        if internal_explain
+        else "先看这笔做法是否帮你降低单一风险，再对照长期复利纪律。"
+    )
+    fallback_slide = {
+        "deck_tag": f"小测第 {qnum} 题 · AI 提示 PPT",
+        "slide_title": f"第 {qnum} 题破题思路：回归长期风险管理",
+        "metric_left": {"label": "常见易错陷阱", "value": "极端满仓或盲目跟风"},
+        "metric_right": {"label": "破题核心原则", "value": "风险分散与长期纪律"},
+        "bullets": [
+            _strip_answer_spoiler(f"核心原理：{concept_clue}", correct_key),
+            "排除法线索：凡是「全仓孤注一掷」「永不亏损」或「不看仓位/基本面」的绝对化表述，通常都违背长期风控。",
+            "自我检验反问：如果市场突发黑天鹅回调 20%，你选的做法能否保住本金并继续留在市场？",
+        ],
+    }
+    fallback_bubbles = normalize_page_bubbles(
+        [
+            {"speaker": "mentor", "text": f"第 {qnum} 题先别急着选！"},
+            {"speaker": "mentor", "text": "用排除法看哪项最稳健。"},
+        ],
+        default_speaker="mentor",
+    )
+    hint_obj: dict[str, Any] = {
+        "question_id": qid,
+        "question_num": qnum,
+        "mode": "ppt",
+        "location": "导师研讨室",
+        "title": f"第 {qnum} 题・AI 解题锦囊",
+        "bubbles": fallback_bubbles,
+        "dialogue": " ".join(b["text"] for b in fallback_bubbles),
+        "caption": f"理财导师在研讨室投影幕前圈出第 {qnum} 题的核心概念，引导你用排除法找出兼顾分散与长期纪律的答案。",
+        "key_point": "避开「满仓梭哈、永不亏损、凭情绪操作」等极端陷阱，紧扣长期风险控制。",
+        "visual_prompt": "Makoto Shinkai anime young female finance mentor in sunlit university seminar room pointing gently at glowing holographic PPT chart on projector screen, warm encouraging smile",
+        "ppt_slide": fallback_slide,
+        "image_url": "",
+        "source": "pending",
+    }
+
+    from .ai_agent import get_deepseek_config
+    cfg = get_deepseek_config()
+    if cfg["enabled"]:
+        choices_text = "\n".join(
+            f"{str(c.get('key') or '').strip()}. {str(c.get('text') or '').strip()}"
+            for c in q_choices[:6]
+            if isinstance(c, dict)
+        )
+        llm_user = json.dumps(
+            {
+                "lesson_title": lesson_title,
+                "level": lv,
+                "question_num": qnum,
+                "stem": q_stem,
+                "choices": choices_text,
+                "background_concept_clue": internal_explain,
+            },
+            ensure_ascii=False,
+        )
+        llm_sys = (
+            "你是新海诚漫画风格的大学女理财导师，在研讨室投影屏前用【一页漫画风格 PPT】给正在做小测的学生提供解题提示。"
+            "全程使用标准普通话（简体中文，不要粤语）。\n"
+            "【防剧透铁律（极其重要）】：\n"
+            "1. 绝对禁止直接说出正确选项字母（严禁出现“选A/B/C/D”“答案是…”“某项正确”），也不要逐字照抄正确选项原文！\n"
+            "2. 只点拨这道题背后的金融原理、对比常见误区，并给出 1 条清晰的排除法思考线索与 1 个自我检验反问，让学生自己选出答案。\n"
+            "3. bubbles 对话气泡只能放 2 个超短纯口语短句（每句 6~16 字，严禁括号动作描写或说话人前缀）。\n"
+            "严格输出纯 JSON（不要代码块）："
+            '{"slide_title":"8~18字破题核心概念",'
+            '"bubbles":[{"speaker":"mentor","text":"6~15字亲切点拨短句"},{"speaker":"mentor","text":"6~15字启发思考短句"}],'
+            '"caption":"18~36字研讨室导师指着PPT点拨的场景描写",'
+            '"key_point":"14~26字破题口诀",'
+            '"visual_prompt":"short English Makoto Shinkai anime scene of young female finance mentor in sunlit seminar room pointing at glowing PPT slide on projector screen",'
+            '"metric_left":{"label":"常见直觉误区","value":"6~14字误区概括"},'
+            '"metric_right":{"label":"正确思考锚点","value":"6~14字核心原则"},'
+            '"bullets":["原理提示：…","排除法线索：…","自我检验反问：…"]}'
+        )
+        try:
+            r = requests.post(
+                f"{cfg['base_url']}/chat/completions",
+                headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+                json={
+                    "model": cfg["model"],
+                    "messages": [{"role": "system", "content": llm_sys}, {"role": "user", "content": llm_user}],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.55,
+                    "max_tokens": 900,
+                },
+                timeout=22,
+            )
+            if r.status_code == 200:
+                raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                parsed = _extract_json_obj(raw)
+                if isinstance(parsed, dict):
+                    raw_bubbles = parsed.get("bubbles")
+                    if isinstance(raw_bubbles, list):
+                        for rb in raw_bubbles:
+                            if isinstance(rb, dict) and rb.get("text"):
+                                rb["text"] = _strip_answer_spoiler(str(rb["text"]), correct_key)
+                                rb["speaker"] = "mentor"
+                    norm_bubbles = normalize_page_bubbles(raw_bubbles, default_speaker="mentor")
+                    for b in norm_bubbles:
+                        b["text"] = _strip_answer_spoiler(b["text"], correct_key)
+
+                    slide_input = {
+                        "deck_tag": fallback_slide["deck_tag"],
+                        "slide_title": _strip_answer_spoiler(str(parsed.get("slide_title") or ""), correct_key),
+                        "metric_left": parsed.get("metric_left"),
+                        "metric_right": parsed.get("metric_right"),
+                        "bullets": [
+                            _strip_answer_spoiler(str(b or ""), correct_key)
+                            for b in (parsed.get("bullets") or [])
+                            if str(b or "").strip()
+                        ],
+                    }
+                    norm_slide = _normalize_ppt_slide(
+                        slide_input,
+                        fallback_slide=fallback_slide,
+                        title=fallback_slide["slide_title"],
+                    )
+                    norm_slide["slide_title"] = _strip_answer_spoiler(norm_slide.get("slide_title") or "", correct_key)
+                    norm_slide["bullets"] = [
+                        _strip_answer_spoiler(b, correct_key)
+                        for b in (norm_slide.get("bullets") or [])
+                    ]
+                    cap = _strip_answer_spoiler(str(parsed.get("caption") or hint_obj["caption"]), correct_key)[:170]
+                    kp = _strip_answer_spoiler(str(parsed.get("key_point") or hint_obj["key_point"]), correct_key)[:95]
+                    vis = str(parsed.get("visual_prompt") or hint_obj["visual_prompt"]).strip()[:240]
+                    hint_obj.update({
+                        "bubbles": norm_bubbles,
+                        "dialogue": " ".join(b["text"] for b in norm_bubbles)[:120],
+                        "caption": cap or hint_obj["caption"],
+                        "key_point": kp or hint_obj["key_point"],
+                        "visual_prompt": vis or hint_obj["visual_prompt"],
+                        "ppt_slide": norm_slide,
+                    })
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Quiz hint LLM generation fallback: %s", exc)
+
+    hint_obj.pop("answer", None)
+    if resolved_lesson_id is not None:
+        hints_map[qid] = hint_obj
+        db.execute(
+            "UPDATE ai_lessons SET hints_json = ? WHERE id = ? AND username = ?",
+            (json.dumps(hints_map, ensure_ascii=False), resolved_lesson_id, username),
+        )
+    return {
+        "ok": True,
+        "cached": False,
+        "lesson_id": resolved_lesson_id,
+        "hint": hint_obj,
+    }
+
+
+def attach_quiz_hint_image(
+    db: Any,
+    username: str,
+    lesson_id: int,
+    question_id: str,
+    image_url: str,
+) -> bool:
+    """Persist a lazily-rendered Manga-PPT hint artwork URL inside `ai_lessons.hints_json`."""
+    if not image_url or not question_id:
+        return False
+    ensure_lesson_schema(db)
+    row = db.execute(
+        "SELECT hints_json FROM ai_lessons WHERE id = ? AND username = ?",
+        (int(lesson_id), username),
+    ).fetchone()
+    if not row:
+        return False
+    try:
+        hints_map = json.loads(row[0] or "{}")
+    except Exception:  # noqa: BLE001
+        return False
+    qid = str(question_id)
+    if not isinstance(hints_map, dict) or not isinstance(hints_map.get(qid), dict):
+        return False
+    hints_map[qid]["image_url"] = image_url
+    hints_map[qid]["source"] = "live-ai"
+    db.execute(
+        "UPDATE ai_lessons SET hints_json = ? WHERE id = ? AND username = ?",
+        (json.dumps(hints_map, ensure_ascii=False), int(lesson_id), username),
+    )
+    return True
 
 
 def refresh_user_recommendations(engine: Any, username: str) -> dict[str, Any]:

@@ -20,7 +20,7 @@ from .ai_agent import (
     _execute_tool,
     fetch_us_indices,
 )
-from .cloud_store import get_recent_chat_history
+from .cloud_store import get_recent_chat_turns
 from .engine import Engine
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -51,18 +51,21 @@ STORY_CONTEXT_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "description": "最多拉取幾條最近對話與交易，預設 15"},
+                "limit": {"type": "integer", "description": "最多拉取最近幾次對話與交易，預設 10（僅保留最近 10 次對話，不包含更早紀錄）"},
             },
         },
     },
 }
 
 
-def build_user_story_context(engine: Engine, username: str, limit: int = 15) -> dict[str, Any]:
-    """Assemble structured portfolio + recent trades + AI chat history for comic generation / review."""
+def build_user_story_context(engine: Engine, username: str, limit: int = 10) -> dict[str, Any]:
+    """Assemble structured portfolio + recent trades + latest `limit` AI conversation turns for comic generation / review."""
     pf = engine.portfolio(username)
-    trades = (engine.trades(username) or [])[:limit]
-    chats = get_recent_chat_history(engine.db, username, limit=limit * 2)
+    chats, chat_turns, excluded_cutoff_ts = get_recent_chat_turns(engine.db, username, max_turns=limit)
+    raw_trades = engine.trades(username) or []
+    if excluded_cutoff_ts is not None:
+        raw_trades = [t for t in raw_trades if float(t.get("executed_at") or 0) > excluded_cutoff_ts]
+    trades = raw_trades[:limit]
     return {
         "ok": True,
         "username": username,
@@ -70,6 +73,8 @@ def build_user_story_context(engine: Engine, username: str, limit: int = 15) -> 
         "positions": pf.get("positions") or [],
         "recent_trades": trades,
         "recent_conversations": chats,
+        "recent_turn_count": len(chat_turns),
+        "excluded_before_ts": excluded_cutoff_ts,
     }
 
 

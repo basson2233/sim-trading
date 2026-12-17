@@ -1693,25 +1693,51 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
 
 
 def generate_educational_comic_strip(story_context: dict[str, Any], gender: str = "female") -> dict[str, Any]:
-    """Turn the user's real trades, portfolio, and AI chat history into a multi-page FinTech educational comic strip."""
+    """Turn the user's latest 10 AI conversations (and current context) into a multi-page FinTech educational comic strip."""
     from .ai_lessons import normalize_page_bubbles
+    from .cloud_store import group_recent_chat_turns
     from .comic_avatar import generate_comic_strip_images
 
     username = story_context.get("username") or "投資新手"
     positions = story_context.get("positions") or []
-    trades = story_context.get("recent_trades") or []
+    trades = list(story_context.get("recent_trades") or [])
     chats = story_context.get("recent_conversations") or []
     total = story_context.get("total") or {}
+
+    turns, local_cutoff = group_recent_chat_turns(chats, max_turns=10)
+    cutoff_ts = local_cutoff if local_cutoff is not None else story_context.get("excluded_before_ts")
+    if cutoff_ts is not None:
+        trades = [t for t in trades if float(t.get("executed_at") or 0) > float(cutoff_ts)]
+
+    recent_10_dialogues: list[dict[str, Any]] = []
+    for idx, t_msgs in enumerate(turns, 1):
+        entry: dict[str, Any] = {"turn": idx}
+        for m in t_msgs:
+            role_key = "user" if m.get("role") == "user" else "assistant"
+            entry[role_key] = str(m.get("text") or "")[:180]
+        recent_10_dialogues.append(entry)
+
+    latest_user_topic = ""
+    for entry in reversed(recent_10_dialogues):
+        if entry.get("user"):
+            latest_user_topic = str(entry["user"]).strip()[:28]
+            break
+
+    first_caption = (
+        f"午後陽光灑進香港大學金融教室，{username} 舉起平板和老師複盤最近聊到的「{latest_user_topic}」。"
+        if latest_user_topic
+        else f"午後陽光灑進香港大學金融教室，{username} 舉起平板向理財專家展示自己的模擬美股帳戶。"
+    )
 
     default_panels = [
         {
             "title": "第 1 格・课后提问",
-            "caption": f"午後陽光灑進香港大學金融教室，{username} 舉起平板向理財專家展示自己的模擬美股帳戶。",
+            "caption": first_caption,
             "bubbles": [
-                {"speaker": "student", "text": "老师，我刚买了美股。"},
-                {"speaker": "student", "text": "帮我看看这配置稳不稳？"},
+                {"speaker": "student", "text": "老师，帮我看看最近这几笔。"},
+                {"speaker": "student", "text": "这配置稳不稳呀？"},
             ],
-            "dialogue": "老师，我刚买了美股，帮我看看这配置稳不稳？",
+            "dialogue": "老师，帮我看看最近这几笔，这配置稳不稳呀？",
             "visual_prompt": "university student raising hand at wooden desk holding a glowing tablet showing portfolio, mentor smiling at lecture podium",
         },
         {
@@ -1761,7 +1787,7 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                 "total": total,
                 "positions": positions[:5],
                 "recent_trades": trades[:6],
-                "recent_chats": [{"role": c.get("role"), "text": str(c.get("text") or "")[:100]} for c in chats[-8:]],
+                "recent_10_dialogues": recent_10_dialogues,
             },
             ensure_ascii=False,
         )
@@ -1777,12 +1803,16 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                             "content": (
                                 "你是新海诚动画风格的金融科技课程漫画编剧。全程使用标准普通话（简体中文，不要粤语）。"
                                 "主题固定为「年轻女理财专家老师与大学生在阳光大学教室里上课互动」，"
-                                "请根据用户真实的交易记录、持仓结构、盈亏与 AI 对话内容的复杂程度，**由你自主决定最合适的总页数（3~8 页）**：\n"
-                                "- 如果交易简单或空仓，安排 3~4 页精炼故事；\n"
-                                "- 如果持仓丰富、有多笔买卖或明显风险问题，安排 5~7 页深入拆解（提问→展示问题→逐项剖析→黑板配比方案→实战举例→黄昏顿悟）！\n"
+                                "【剧情取材硬性规则】：\n"
+                                "1. 必须严格根据输入中的 `recent_10_dialogues`（用户最近最多 10 次的对话内容）来编写漫画剧情、讨论的问题/股票与改进建议；\n"
+                                "2. 只使用这最近 10 次对话，绝不要提及、沿用或编造这 10 次对话之前的旧话题；\n"
+                                "3. `positions` 仅作当前账户背景参考，若某只持仓未在最近 10 次对话中讨论过不要喧宾夺主；仅在 `recent_10_dialogues` 为空时，才根据当前账户持仓生成入门教学漫画。\n"
+                                "请根据这最近 10 次对话与交易问题的复杂程度，**由你自主决定最合适的总页数（3~8 页）**：\n"
+                                "- 如果对话较少或问题简单，安排 3~4 页精炼故事；\n"
+                                "- 如果最近 10 次对话讨论了多只股票或明显投资误区，安排 5~7 页深入拆解（提问→展示问题→逐项剖析→黑板配比方案→实战举例→黄昏顿悟）！\n"
                                 "严格输出纯 JSON（不要 Markdown 代码块）："
                                 '{"title":"漫画标题","lesson":"一句核心问题与改进总结",'
-                                '"panels":[{"title":"第1页标题","caption":"旁白与动作描写(18~38字，点出用户真实股票/问题)",'
+                                '"panels":[{"title":"第1页标题","caption":"旁白与动作描写(18~38字，点出最近对话里提到的真实股票/问题)",'
                                 '"bubbles":[{"speaker":"student","text":"6~15字纯口语短句"},{"speaker":"mentor","text":"6~15字纯口语回应"}],'
                                 '"visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
                                 '\n重要：每个分镜放 2~3 个超短 bubbles 气泡；严禁在 bubbles 里写括号动作（如“（笑）”“（低头看手机）”）或说话人前缀（如“主角：”），动作描写一律写在 caption 里！'
@@ -1790,6 +1820,7 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                         },
                         {"role": "user", "content": prompt_data},
                     ],
+                    "response_format": {"type": "json_object"},
                     "temperature": 0.65,
                     "max_tokens": 1600,
                 },

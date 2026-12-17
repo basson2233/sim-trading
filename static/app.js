@@ -934,7 +934,7 @@ function wireAiCompanion() {
     comicBook.index = 0;
     comicBook.loadingMap = {};
     titleEl.textContent = "🎨 正在創作你的投資教育漫畫…";
-    lessonEl.textContent = "AI 正在讀取你的交易紀錄與對話，自動規劃頁數並繪製第 1 頁（約 4–6 秒）";
+    lessonEl.textContent = "AI 正在讀取你最近 10 次對話內容（不包含更早紀錄），自動規劃頁數並繪製第 1 頁（約 4–6 秒）";
     body.innerHTML = `<div class="comic-page-loading" style="min-height:320px">⏳ AI 編劇構思頁數與新海誠分鏡中…</div>`;
     try {
       const data = await api("/api/ai/comic-strip", {

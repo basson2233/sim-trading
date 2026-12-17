@@ -15,6 +15,7 @@ const CURRICULUM = {
   aiLesson: null,    // AI personalised lesson + quiz from /api/me/ai-lesson
   aiRecs: null,      // portfolio-based 3-pick-1 stock recommendations
   aiQuizRetry: false,
+  quizHints: {},
   pane: "lesson",
   lastSubmit: null,
   fromApi: false,
@@ -685,6 +686,174 @@ function currentAttemptView() {
   return null;
 }
 
+function renderQuizHintPptCard(slot, hint, lessonId, qid, qNum, triggerBtn) {
+  if (!slot || !hint) return;
+  slot.classList.remove("hidden");
+  slot.dataset.loaded = "1";
+  const slide = hint.ppt_slide || {};
+  const mLeft = slide.metric_left;
+  const mRight = slide.metric_right;
+  const metricsHtml = (mLeft || mRight)
+    ? `<div class="ppt-metrics">` +
+        (mLeft ? `<div class="ppt-metric-box"><span>${esc(mLeft.label || "")}</span><strong>${esc(mLeft.value || "")}</strong></div>` : "") +
+        (mRight ? `<div class="ppt-metric-box target"><span>${esc(mRight.label || "")}</span><strong>${esc(mRight.value || "")}</strong></div>` : "") +
+      `</div>`
+    : "";
+  const bulletsHtml = (slide.bullets || []).map((b) => `<li>${esc(b)}</li>`).join("");
+  const imgHtml = hint.image_url
+    ? `<img src="${esc(hint.image_url)}" alt="">`
+    : `<div class="comic-page-loading">🎨 正在繪製第 ${qNum} 題漫畫風 PPT 插圖…</div>`;
+
+  slot.innerHTML =
+    `<div class="comic-page-card mc-hint-card">` +
+      `<div class="manga-chapter-bar">` +
+        `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
+          `<span>💡 第 ${qNum} 題・AI 漫畫風 PPT 解題提示</span>` +
+          `<span class="manga-loc-pill">📍 ${esc(hint.location || "導師研討室")}</span>` +
+        `</div>` +
+        `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
+          `<span class="muted" style="font-size:11px;font-weight:500">🖐️ 對話泡泡可拖動</span>` +
+          `<button type="button" class="btn ghost small mc-hint-read-btn">🔊 朗讀提示</button>` +
+          `<button type="button" class="btn ghost small mc-hint-close-btn">✕ 收起</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="ppt-stage-grid">` +
+        `<div class="ppt-anime-side">` +
+          `<div class="comic-book-img-wrap">${imgHtml}</div>` +
+        `</div>` +
+        `<div class="ppt-slide-card">` +
+          `<div class="ppt-deck-bar"><span>📈 ${esc(slide.deck_tag || `小測第 ${qNum} 題 · AI 提示 PPT`)}</span><span>HINT SLIDE</span></div>` +
+          `<h3>${esc(slide.slide_title || hint.title || "")}</h3>` +
+          metricsHtml +
+          `<ul class="ppt-bullets">${bulletsHtml}</ul>` +
+        `</div>` +
+      `</div>` +
+      `<div class="lesson-manga-notes">` +
+        `<div class="lesson-manga-cap"></div>` +
+        (hint.key_point ? `<div class="lesson-key-point"></div>` : "") +
+      `</div>` +
+    `</div>`;
+
+  const imgWrap = slot.querySelector(".comic-book-img-wrap");
+  if (window.SimComicBubbles && imgWrap) window.SimComicBubbles.mountBubbles(imgWrap, hint);
+  const capEl = slot.querySelector(".lesson-manga-cap");
+  if (capEl) capEl.textContent = hint.caption || "";
+  const kpEl = slot.querySelector(".lesson-key-point");
+  if (kpEl && hint.key_point) kpEl.textContent = `📌 破題錦囊：${hint.key_point}`;
+
+  const closeBtn = slot.querySelector(".mc-hint-close-btn");
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      stopLessonVoice();
+      slot.classList.add("hidden");
+      if (triggerBtn) triggerBtn.textContent = "🤖 AI 提示";
+    };
+  }
+  const readBtn = slot.querySelector(".mc-hint-read-btn");
+  const ctrl = getLessonVoiceCtrl();
+  if (readBtn && ctrl) {
+    readBtn.onclick = () => {
+      if (ctrl.isSpeaking()) {
+        ctrl.stopSpeak();
+        readBtn.textContent = "🔊 朗讀提示";
+        return;
+      }
+      const spoken = (window.SimComicBubbles
+        ? window.SimComicBubbles.extractBubbles(hint).map((b) => b.text).join("。")
+        : (hint.dialogue || "")).trim();
+      const slideTxt = Array.isArray(slide.bullets) ? ("。" + slide.bullets.join("。")) : "";
+      ctrl.speak(((spoken || hint.caption || "").trim() + slideTxt), "speaking");
+      readBtn.textContent = "⏹️ 停止朗讀";
+    };
+  }
+
+  if (!hint.image_url && !hint._imgLoading && hint.visual_prompt) {
+    hint._imgLoading = true;
+    api("/api/ai/comic-page", {
+      method: "POST",
+      body: {
+        visual_prompt: hint.visual_prompt,
+        page_num: qNum,
+        scene_mode: "ppt",
+        record_kind: lessonId ? "quiz_hint" : "",
+        record_id: lessonId || null,
+        question_id: String(qid),
+      },
+    })
+      .then((res) => {
+        if (!res || !res.image_url) return;
+        hint.image_url = res.image_url;
+        if (slot.dataset.loaded === "1" && !slot.classList.contains("hidden")) {
+          const wrap = slot.querySelector(".comic-book-img-wrap");
+          if (wrap) {
+            wrap.innerHTML = `<img src="${esc(hint.image_url)}" alt="">`;
+            if (window.SimComicBubbles) window.SimComicBubbles.mountBubbles(wrap, hint);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => { hint._imgLoading = false; });
+  }
+}
+
+function wireMcHintButtons(questions, lessonId) {
+  const qMap = {};
+  (questions || []).forEach((q) => {
+    if (q && q.id != null) qMap[String(q.id)] = q;
+  });
+  $$("#learnMc .mc-hint-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const qid = btn.getAttribute("data-hint-qid") || "";
+      const qNum = Number(btn.getAttribute("data-hint-qnum") || "1") || 1;
+      const qBox = btn.closest(".mc-q");
+      const slot = qBox ? qBox.querySelector(".mc-hint-slot") : null;
+      if (!slot || !qid) return;
+
+      if (!slot.classList.contains("hidden") && slot.dataset.loaded === "1") {
+        stopLessonVoice();
+        slot.classList.add("hidden");
+        btn.textContent = "🤖 AI 提示";
+        return;
+      }
+
+      const cacheKey = `${lessonId || "static"}:${qid}`;
+      if (CURRICULUM.quizHints[cacheKey]) {
+        btn.textContent = "✨ 收起提示";
+        renderQuizHintPptCard(slot, CURRICULUM.quizHints[cacheKey], lessonId, qid, qNum, btn);
+        return;
+      }
+
+      const qObj = qMap[qid] || {};
+      slot.classList.remove("hidden");
+      slot.dataset.loaded = "0";
+      slot.innerHTML = `<div class="mc-hint-loading">🤖 AI 導師正在為第 ${qNum} 題製作漫畫風解題 PPT（約 2–3 秒）…</div>`;
+      btn.disabled = true;
+      btn.textContent = "⏳ 生成提示…";
+      try {
+        const res = await api("/api/me/ai-lesson/quiz/hint", {
+          method: "POST",
+          body: {
+            question_id: qid,
+            question_num: qNum,
+            lesson_id: lessonId || null,
+            stem: qObj.stem || "",
+            choices: qObj.choices || [],
+          },
+        });
+        if (!res || !res.hint) throw new Error("無法生成 AI 提示");
+        CURRICULUM.quizHints[cacheKey] = res.hint;
+        btn.disabled = false;
+        btn.textContent = "✨ 收起提示";
+        renderQuizHintPptCard(slot, res.hint, res.lesson_id || lessonId || null, qid, qNum, btn);
+      } catch (err) {
+        slot.innerHTML = `<div class="msg err" style="padding:10px">❌ ${esc(err.message || "提示生成失敗")}</div>`;
+        btn.disabled = false;
+        btn.textContent = "🤖 AI 提示";
+      }
+    });
+  });
+}
+
 function renderAiMcForm() {
   const ai = CURRICULUM.aiLesson;
   const quiz = ai.quiz;
@@ -714,13 +883,18 @@ function renderAiMcForm() {
     const picked = prev && prev.answers ? prev.answers[q.id] : null;
     let qCls = "mc-q";
     if (detail) qCls += detail.correct ? " correct" : " wrong";
-    html += `<div class="${qCls}" data-qid="${esc(q.id)}"><h4>${idx + 1}. ${esc(q.stem)}</h4>`;
+    html += `<div class="${qCls}" data-qid="${esc(q.id)}">` +
+      `<div class="mc-q-head">` +
+        `<h4>${idx + 1}. ${esc(q.stem)}</h4>` +
+        `<button type="button" class="btn ghost small mc-hint-btn" data-hint-qid="${esc(q.id)}" data-hint-qnum="${idx + 1}" title="AI 導師生成本題漫畫風 PPT 解題提示（不直接劇透答案）">🤖 AI 提示</button>` +
+      `</div>`;
     (q.choices || []).forEach((c) => {
       const checked = picked === c.key ? "checked" : "";
       const dis = locked ? "disabled" : "";
       html += `<label class="mc-choice"><input type="radio" name="${esc(q.id)}" value="${esc(c.key)}" ${checked} ${dis}>
         <span><b>${esc(c.key)}.</b> ${esc(c.text)}</span></label>`;
     });
+    html += `<div class="mc-hint-slot hidden" data-hint-slot="${esc(q.id)}"></div>`;
     if (detail && (detail.answer || detail.explain)) {
       html += `<div class="mc-explain"><b>正確：${esc(detail.answer || "")}</b>　${esc(detail.explain || "")}</div>`;
     }
@@ -733,6 +907,7 @@ function renderAiMcForm() {
   }
   html += `</form>`;
   $("#learnMc").innerHTML = html;
+  wireMcHintButtons(quiz.questions || [], ai.id);
 
   const form = $("#mcForm");
   if (form && !locked) {
@@ -788,13 +963,18 @@ function renderMcForm() {
     const picked = prev && prev.answers ? prev.answers[q.id] : null;
     let qCls = "mc-q";
     if (detail) qCls += detail.correct ? " correct" : " wrong";
-    html += `<div class="${qCls}" data-qid="${esc(q.id)}"><h4>${idx + 1}. ${esc(q.stem)}</h4>`;
+    html += `<div class="${qCls}" data-qid="${esc(q.id)}">` +
+      `<div class="mc-q-head">` +
+        `<h4>${idx + 1}. ${esc(q.stem)}</h4>` +
+        `<button type="button" class="btn ghost small mc-hint-btn" data-hint-qid="${esc(q.id)}" data-hint-qnum="${idx + 1}" title="AI 導師生成本題漫畫風 PPT 解題提示">🤖 AI 提示</button>` +
+      `</div>`;
     (q.choices || []).forEach((c) => {
       const checked = picked === c.key ? "checked" : "";
       const dis = locked ? "disabled" : "";
       html += `<label class="mc-choice"><input type="radio" name="${esc(q.id)}" value="${esc(c.key)}" ${checked} ${dis}>
         <span><b>${esc(c.key)}.</b> ${esc(c.text)}</span></label>`;
     });
+    html += `<div class="mc-hint-slot hidden" data-hint-slot="${esc(q.id)}"></div>`;
     if (detail && (detail.answer || detail.explain)) {
       html += `<div class="mc-explain"><b>正確：${esc(detail.answer || "")}</b>　${esc(detail.explain || "")}</div>`;
     }
@@ -809,6 +989,7 @@ function renderMcForm() {
   }
   html += `</form>`;
   $("#learnMc").innerHTML = html;
+  wireMcHintButtons(mc.questions || [], null);
 
   const form = $("#mcForm");
   if (form && !locked) {
