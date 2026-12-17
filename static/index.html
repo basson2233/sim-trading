@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261217b">
+<link rel="stylesheet" href="/static/style.css?v=20261217c">
 </head>
 <body>
 <header class="topbar">
@@ -164,6 +164,7 @@
     </div>
     <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
       <button type="button" id="tradeHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
+      <button type="button" id="tradeLibraryBtn" class="btn ghost small" title="查看歷史投資漫畫與 AI 漫畫教材">📚 生成記錄</button>
       <button type="button" id="tradeComicStripBtn" class="btn ghost small" title="根據你的交易與對話生成多頁財商教育漫畫">📖 投資漫畫</button>
       <button type="button" id="tradeCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="tradeSwapAvatarBtn" class="btn ghost small" title="換一張漫畫形象">🎨 換圖</button>
@@ -211,6 +212,7 @@
     <div class="ai-fs-hud-group">
       <span id="fsAiBadge" class="ai-action-badge idle" style="position:static">在線待命</span>
       <button type="button" id="fsHistoryBtn" class="btn ghost small" title="查看與刪除歷史對話記錄">🗂️ 對話記錄</button>
+      <button type="button" id="fsLibraryBtn" class="btn ghost small" title="查看歷史投資漫畫與 AI 漫畫教材">📚 生成記錄</button>
       <button type="button" id="fsComicStripBtn" class="btn ghost small" title="生成投資教育漫畫">📖 投資漫畫</button>
       <button type="button" id="fsCharBtn" class="btn ghost small" title="自定義或隨機更換顧問角色">🎭 自定義角色</button>
       <button type="button" id="fsSwapAvatarBtn" class="btn ghost small" title="即時換一張漫畫形象">🎨 換漫畫圖</button>
@@ -264,7 +266,8 @@
         <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰課堂漫畫</h2>
         <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 根據你的真實交易與對話自動決定頁數並繪製</div>
       </div>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="comicLibraryBtn" class="btn ghost small">📚 歷史記錄</button>
         <button type="button" id="comicRegenBtn" class="btn ghost small">🔄 重新繪製</button>
         <button type="button" id="comicCloseBtn" class="btn small">✕ 關閉</button>
       </div>
@@ -300,6 +303,24 @@
     </div>
   </div>
 </div>
+<div id="aiLibraryModal" class="modal hidden" style="z-index:70" role="dialog" aria-modal="true" aria-label="漫畫與 AI 教材生成記錄">
+  <div class="modal-box history-modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0">📚 我的漫畫與 AI 教材記錄</h2>
+        <div class="muted" style="font-size:12px;margin-top:4px">集中保存你生成過的每一本「投資漫畫」與「AI 漫畫教材」，隨時點擊回看</div>
+      </div>
+      <button type="button" id="libCloseBtn" class="btn small">✕ 關閉</button>
+    </div>
+    <div class="seg small" id="libFilterTabs" style="margin-bottom:10px">
+      <button type="button" data-lib-filter="all" class="on">全部</button>
+      <button type="button" data-lib-filter="comic">📖 投資漫畫</button>
+      <button type="button" data-lib-filter="lesson">🎓 AI 漫畫教材</button>
+    </div>
+    <div id="aiLibraryList" class="lib-list"></div>
+  </div>
+</div>
+
 <div id="aiHistoryModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="AI 歷史對話記錄">
   <div class="modal-box history-modal-box">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
@@ -396,8 +417,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261217b"></script>
-<script src="/static/app.js?v=20261217b"></script>
-<script src="/static/curriculum.js?v=20261217b"></script>
+<script src="/static/ai-agent.js?v=20261217c"></script>
+<script src="/static/app.js?v=20261217c"></script>
+<script src="/static/curriculum.js?v=20261217c"></script>
 </body>
 </html>

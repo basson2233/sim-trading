@@ -323,3 +323,21 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .rec-reason{margin:0;font-size:12px;line-height:1.5;color:#cbd5e1;flex:1}
 .rec-buy-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px}
 .rec-qty-input{width:54px;padding:5px 6px;border-radius:6px;border:1px solid var(--line);background:#0b0f14;color:#fff;font-size:12px;text-align:center}
+
+/* Interactive Manga Textbook Reader & Unified Creation History */
+.lesson-manga-wrap{margin:10px 0 14px}
+.lesson-manga-notes{padding:12px 16px;background:#111827;border-top:2.5px solid #334155;display:flex;flex-direction:column;gap:8px}
+.lesson-manga-cap{font-size:14px;line-height:1.6;color:#f1f5f9}
+.lesson-key-point{font-size:13px;font-weight:700;color:#fde047;background:rgba(250,204,21,.1);border-left:3px solid #facc15;padding:6px 10px;border-radius:0 6px 6px 0}
+.lesson-full-md{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:#0b0f14}
+.lesson-full-md summary{cursor:pointer;font-size:13px;font-weight:600;color:#93c5fd}
+.hist-banner{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(250,204,21,.1);border:1px solid rgba(250,204,21,.4);color:#fde68a;border-radius:8px;padding:8px 12px;font-size:12px;margin:8px 0}
+
+.lib-list{display:flex;flex-direction:column;gap:10px;overflow-y:auto;max-height:62vh;padding-right:4px}
+.lib-card{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#0b0f14;flex-wrap:wrap}
+.lib-thumb{width:112px;aspect-ratio:16/9;object-fit:cover;border-radius:6px;border:1px solid #334155;flex-shrink:0;background:#111827}
+.lib-body{flex:1;min-width:180px;display:flex;flex-direction:column;gap:4px}
+.lib-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lib-title{font-size:14px;font-weight:700;color:#f8fafc}
+.lib-sub{font-size:12px;line-height:1.4}
+.lib-actions{display:flex;gap:6px;flex-shrink:0}

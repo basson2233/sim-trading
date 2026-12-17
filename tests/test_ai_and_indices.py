@@ -437,3 +437,83 @@ def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatc
     assert qc["order"]["type"] == "LIMIT" and qc["order"]["status"] == "PENDING"
     assert qc["recommendations"]["completed_buy"] is True
     assert pick2 in qc["recommendations"]["bought_symbols"]
+
+
+def test_manga_lesson_pages_and_unified_ai_library_history(feed):
+    """Verify AI lessons include manga textbook pages, past comics & lessons are preserved
+    in unified /api/me/ai-library, page images attach back cleanly, and users cannot access others' items."""
+    import time
+
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    u1 = TestClient(app, follow_redirects=False)
+    u2 = TestClient(app, follow_redirects=False)
+
+    assert u1.get("/api/me/ai-library").status_code == 401
+    assert u1.post(
+        "/api/auth/register",
+        json={"email": "lib1@example.com", "password": "correct-horse-1", "password_confirm": "correct-horse-1"},
+    ).status_code == 200
+    assert u2.post(
+        "/api/auth/register",
+        json={"email": "lib2@example.com", "password": "correct-horse-1", "password_confirm": "correct-horse-1"},
+    ).status_code == 200
+
+    # 1. Generate Comic #1 -> triggers background Lesson #1
+    strip = u1.post("/api/ai/comic-strip", json={"gender": "female"}).json()
+    assert strip["ok"] is True and strip.get("comic_id")
+    comic_id = strip["comic_id"]
+
+    lesson1 = None
+    for _ in range(50):
+        d = u1.get("/api/me/ai-lesson").json()
+        if d["lesson"] and not d["generating"]:
+            lesson1 = d["lesson"]
+            break
+        time.sleep(0.1)
+    assert lesson1 is not None
+    assert len(lesson1["pages"]) >= 4
+    assert lesson1["pages"][0]["image_url"]
+    lesson1_id = lesson1["id"]
+
+    # 2. Generate Lesson #2 -> Lesson #1 is preserved (not deleted!)
+    lesson2 = u1.post("/api/me/ai-lesson/generate").json()["lesson"]
+    assert lesson2["id"] != lesson1_id
+    assert len(lesson2["pages"]) >= 4
+
+    # 3. Render page 2 of Comic #1 on demand and verify it persists back onto the saved comic record
+    p2 = u1.post("/api/ai/comic-page", json={
+        "visual_prompt": "university mentor pointing at chalkboard chart",
+        "page_num": 2,
+        "record_kind": "comic",
+        "record_id": comic_id,
+        "page_index": 1,
+    }).json()
+    assert p2["ok"] is True and p2["image_url"]
+
+    saved_comic = u1.get(f"/api/me/ai-library/comic/{comic_id}").json()
+    assert saved_comic["kind"] == "comic"
+    assert saved_comic["panels"][1]["image_url"] == p2["image_url"]
+
+    # 4. Unified library contains both Comic #1 and Lesson #1 + Lesson #2
+    lib = u1.get("/api/me/ai-library").json()
+    assert lib["counts"]["comic"] == 1
+    assert lib["counts"]["lesson"] == 2
+    assert lib["counts"]["all"] == 3
+
+    # 5. Another user cannot read or delete User 1's library records
+    assert u2.get(f"/api/me/ai-library/comic/{comic_id}").status_code == 404
+    assert u2.get(f"/api/me/ai-library/lesson/{lesson1_id}").status_code == 404
+    assert u2.delete(f"/api/me/ai-library/comic/{comic_id}").json()["deleted"] is False
+
+    # 6. Historical lesson #1 can still be opened intact with its pages & quiz
+    hist_l1 = u1.get(f"/api/me/ai-library/lesson/{lesson1_id}").json()
+    assert hist_l1["kind"] == "lesson"
+    assert hist_l1["id"] == lesson1_id
+    assert len(hist_l1["pages"]) >= 4 and len(hist_l1["quiz"]["questions"]) == 5
+
+    # 7. Delete Comic #1 removes it cleanly while leaving lessons intact
+    del_res = u1.delete(f"/api/me/ai-library/comic/{comic_id}").json()
+    assert del_res["ok"] is True and del_res["deleted"] is True
+    lib_after = u1.get("/api/me/ai-library").json()
+    assert lib_after["counts"]["comic"] == 0 and lib_after["counts"]["lesson"] == 2
+

@@ -726,6 +726,7 @@ function wireAiCompanion() {
     defaultMuted: false,
     onSend: sendTradeAiMessage,
   });
+  window.getTradeAiCtrl = () => tradeAiCtrl;
   tradeAiCtrl.appendMessage("assistant", "嗨！我是 Evelyn，今天想先看哪只美股，还是聊聊你的持仓？");
 
   async function syncSavedAiHistoryToSidebar() {
@@ -822,7 +823,7 @@ function wireAiCompanion() {
     modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
   })();
 
-  const comicBook = {panels: [], index: 0, loadingMap: {}};
+  const comicBook = {comicId: null, panels: [], index: 0, loadingMap: {}};
 
   function ensureComicPageImage(idx) {
     const p = comicBook.panels[idx];
@@ -830,7 +831,13 @@ function wireAiCompanion() {
     comicBook.loadingMap[idx] = true;
     api("/api/ai/comic-page", {
       method: "POST",
-      body: {visual_prompt: p.visual_prompt || p.caption || "", page_num: idx + 1},
+      body: {
+        visual_prompt: p.visual_prompt || p.caption || "",
+        page_num: idx + 1,
+        record_kind: comicBook.comicId ? "comic" : "",
+        record_id: comicBook.comicId,
+        page_index: idx,
+      },
     })
       .then((res) => {
         if (res && res.image_url) {
@@ -891,6 +898,23 @@ function wireAiCompanion() {
     }
   }
 
+  function openSavedComicInModal(data) {
+    const modal = $("#comicStripModal");
+    const nav = $("#comicNavBar");
+    const titleEl = $("#comicStripTitle");
+    const lessonEl = $("#comicStripLesson");
+    if (!modal || !data) return;
+    modal.classList.remove("hidden");
+    comicBook.comicId = data.id || data.comic_id || null;
+    comicBook.panels = data.panels || [];
+    comicBook.index = 0;
+    comicBook.loadingMap = {};
+    titleEl.textContent = `📖 ${data.title || "我的投資實戰課堂漫畫"}（共 ${comicBook.panels.length} 頁）`;
+    lessonEl.textContent = "💡 核心財商重點：" + (data.lesson || "");
+    if (nav) nav.classList.toggle("hidden", !comicBook.panels.length);
+    renderComicBookPage(0, null);
+  }
+
   async function openEducationalComicStrip() {
     const modal = $("#comicStripModal");
     const body = $("#comicStripBody");
@@ -900,6 +924,7 @@ function wireAiCompanion() {
     if (!modal || !body) return;
     modal.classList.remove("hidden");
     if (nav) nav.classList.add("hidden");
+    comicBook.comicId = null;
     comicBook.panels = [];
     comicBook.index = 0;
     comicBook.loadingMap = {};
@@ -911,6 +936,7 @@ function wireAiCompanion() {
         method: "POST",
         body: {gender: "female"},
       });
+      comicBook.comicId = data.comic_id || null;
       comicBook.panels = data.panels || [];
       titleEl.textContent = `📖 ${data.title || "我的投資實戰課堂漫畫"}（共 ${comicBook.panels.length} 頁）`;
       lessonEl.textContent = "💡 核心財商重點：" + (data.lesson || "");
@@ -983,6 +1009,137 @@ function wireAiCompanion() {
       closeComicStripModal();
     }
   });
+
+  // ---- Unified Creation Library Modal (投資漫畫 + AI 漫畫教材歷史記錄) ----
+  let libData = {items: [], counts: {all: 0, comic: 0, lesson: 0}};
+  let libFilter = "all";
+
+  function renderAiLibrary() {
+    const listEl = $("#aiLibraryList");
+    if (!listEl) return;
+    const c = libData.counts || {all: 0, comic: 0, lesson: 0};
+    $$("#libFilterTabs button").forEach((b) => {
+      const k = b.dataset.libFilter;
+      b.classList.toggle("on", k === libFilter);
+      if (k === "all") b.textContent = `全部 (${c.all || 0})`;
+      else if (k === "comic") b.textContent = `📖 投資漫畫 (${c.comic || 0})`;
+      else if (k === "lesson") b.textContent = `🎓 AI 漫畫教材 (${c.lesson || 0})`;
+    });
+    const rows = (libData.items || []).filter((it) => libFilter === "all" || it.kind === libFilter);
+    if (!rows.length) {
+      listEl.innerHTML = `<div class="muted" style="text-align:center;padding:36px 12px">暫無生成記錄，試試在對話欄點擊「📖 投資漫畫」開始創作吧！</div>`;
+      return;
+    }
+    listEl.innerHTML = rows.map((it) => {
+      const isLesson = it.kind === "lesson";
+      const kindBadge = isLesson
+        ? `<span class="badge" style="background:rgba(59,130,246,.2);color:#93c5fd">🎓 AI 漫畫教材 · Lv.${esc(String(it.level || 1))} ${esc(it.level_name || "")}</span>`
+        : `<span class="badge" style="background:rgba(250,204,21,.16);color:#fde047">📖 投資漫畫</span>`;
+      const curTag = it.is_current_lesson ? `<span class="badge" style="background:rgba(34,197,94,.2);color:#86efac">最新</span>` : "";
+      const pagesTag = `<span class="muted" style="font-size:11px">共 ${esc(String(it.page_count || 1))} 頁 · ${esc(fmtHistTime(it.created_at))}</span>`;
+      return (
+        `<div class="lib-card" data-lkind="${esc(it.kind)}" data-lid="${it.id}">` +
+          `<img class="lib-thumb" src="${esc(it.cover_url || "/static/images/advisor/shinkai_base.png")}" alt="">` +
+          `<div class="lib-body">` +
+            `<div class="lib-badges">${kindBadge}${curTag}${pagesTag}</div>` +
+            `<div class="lib-title">${esc(it.title || "")}</div>` +
+            (it.subtitle ? `<div class="lib-sub muted">${esc(it.subtitle)}</div>` : "") +
+          `</div>` +
+          `<div class="lib-actions">` +
+            `<button type="button" class="btn primary small" data-lib-open="${esc(it.kind)}:${it.id}">📖 打開閱讀</button>` +
+            `<button type="button" class="btn ghost small" data-lib-del="${esc(it.kind)}:${it.id}">🗑️ 刪除</button>` +
+          `</div>` +
+        `</div>`
+      );
+    }).join("");
+  }
+
+  async function openAiLibraryModal(initialFilter) {
+    const modal = $("#aiLibraryModal");
+    const listEl = $("#aiLibraryList");
+    if (!modal || !listEl) return;
+    if (initialFilter === "comic" || initialFilter === "lesson" || initialFilter === "all") {
+      libFilter = initialFilter;
+    }
+    modal.classList.remove("hidden");
+    listEl.innerHTML = `<div class="muted" style="text-align:center;padding:32px">載入生成記錄中…</div>`;
+    try {
+      libData = await api("/api/me/ai-library?limit=60");
+      renderAiLibrary();
+    } catch (err) {
+      listEl.innerHTML = `<div class="msg err" style="padding:16px">❌ ${esc(err.message)}</div>`;
+    }
+  }
+  window.openAiLibraryModal = openAiLibraryModal;
+
+  ["#tradeLibraryBtn", "#fsLibraryBtn", "#comicLibraryBtn"].forEach((id) => {
+    if ($(id)) $(id).addEventListener("click", () => openAiLibraryModal(id === "#comicLibraryBtn" ? "comic" : "all"));
+  });
+  if ($("#libCloseBtn")) $("#libCloseBtn").addEventListener("click", () => $("#aiLibraryModal").classList.add("hidden"));
+  if ($("#aiLibraryModal")) {
+    $("#aiLibraryModal").addEventListener("click", (e) => {
+      if (e.target === $("#aiLibraryModal")) $("#aiLibraryModal").classList.add("hidden");
+    });
+  }
+  if ($("#libFilterTabs")) {
+    $("#libFilterTabs").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-lib-filter]");
+      if (!b) return;
+      libFilter = b.dataset.libFilter || "all";
+      renderAiLibrary();
+    });
+  }
+  if ($("#aiLibraryList")) {
+    $("#aiLibraryList").addEventListener("click", async (e) => {
+      const openBtn = e.target.closest("[data-lib-open]");
+      if (openBtn) {
+        const [kind, rawId] = openBtn.dataset.libOpen.split(":");
+        openBtn.disabled = true;
+        try {
+          const item = await api(`/api/me/ai-library/${encodeURIComponent(kind)}/${Number(rawId)}`);
+          $("#aiLibraryModal").classList.add("hidden");
+          if (kind === "comic") {
+            openSavedComicInModal(item);
+          } else {
+            if ($("#comicStripModal")) $("#comicStripModal").classList.add("hidden");
+            if (aiFullscreenOn) setAiFullscreen(false);
+            window._pendingSavedLesson = item;
+            if (location.hash !== "#learn") {
+              location.hash = "#learn";
+            } else if (typeof window.openSavedAiLesson === "function") {
+              window._pendingSavedLesson = null;
+              window.openSavedAiLesson(item);
+            }
+          }
+        } catch (err) {
+          toast(err.message || "打開失敗");
+        } finally {
+          openBtn.disabled = false;
+        }
+        return;
+      }
+      const delBtn = e.target.closest("[data-lib-del]");
+      if (delBtn) {
+        const [kind, rawId] = delBtn.dataset.libDel.split(":");
+        const itemId = Number(rawId);
+        delBtn.disabled = true;
+        try {
+          await api(`/api/me/ai-library/${encodeURIComponent(kind)}/${itemId}`, {method: "DELETE"});
+          libData.items = (libData.items || []).filter((x) => !(x.kind === kind && x.id === itemId));
+          libData.counts = {
+            all: libData.items.length,
+            comic: libData.items.filter((x) => x.kind === "comic").length,
+            lesson: libData.items.filter((x) => x.kind === "lesson").length,
+          };
+          renderAiLibrary();
+          if (typeof window.onAiLibraryDeleted === "function") window.onAiLibraryDeleted(kind, itemId);
+        } catch (err) {
+          toast(err.message || "刪除失敗");
+          delBtn.disabled = false;
+        }
+      }
+    });
+  }
 
   // ---- AI Conversation History Viewer & Selective Deletion Modal ----
   let loadedHistoryRows = [];

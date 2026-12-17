@@ -34,13 +34,20 @@ from .ai_agent import (
 from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .ai_lessons import (
     LEVELS as LESSON_LEVELS,
+    attach_rendered_page_image,
     claim_ai_recommendation_boost,
+    delete_user_ai_library_item,
     ensure_lesson_schema,
     generate_lesson_from_comic,
     get_hydrated_recommendations,
     get_latest_lesson,
+    get_user_ai_library_item,
     is_generating as lesson_is_generating,
+    list_user_ai_library,
+    load_persisted_avatar_token,
+    persist_avatar_token,
     refresh_user_recommendations,
+    save_comic_record,
     schedule_lesson_generation,
     submit_ai_lesson_quiz,
 )
@@ -642,6 +649,9 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     class ComicPageIn(BaseModel):
         visual_prompt: str
         page_num: Optional[int] = 1
+        record_kind: Optional[str] = ""
+        record_id: Optional[int] = None
+        page_index: Optional[int] = None
 
     @app.post("/api/ai/comic-strip")
     def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
@@ -649,15 +659,19 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         story = guard(build_user_story_context, engine, user["username"], 15)
         comic = generate_educational_comic_strip(story, gender="female")
         if isinstance(comic, dict) and comic.get("ok"):
+            comic_id = save_comic_record(engine.db, user["username"], comic)
+            comic["comic_id"] = comic_id
             schedule_lesson_generation(
                 engine.db, user["username"], comic, story,
                 on_done=lambda: schedule_gcs_sync(db_path),
             )
+            schedule_gcs_sync(db_path)
             comic["lesson_generating"] = True
         return comic
 
     class AiQuizSubmitIn(BaseModel):
         answers: dict
+        lesson_id: Optional[int] = None
 
     class QuickBuyIn(BaseModel):
         symbol: str
@@ -690,7 +704,9 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     def submit_my_ai_quiz(body: AiQuizSubmitIn, user=Depends(current_user)):
         """Grade and persist the user's AI lesson 5-question quiz attempt."""
         try:
-            attempt = submit_ai_lesson_quiz(engine.db, user["username"], body.answers or {})
+            attempt = submit_ai_lesson_quiz(
+                engine.db, user["username"], body.answers or {}, lesson_id=body.lesson_id,
+            )
         except ValueError as e:
             raise HTTPException(400, str(e))
         schedule_gcs_sync(db_path)
@@ -741,15 +757,59 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         schedule_gcs_sync(db_path)
         return res
 
+    @app.get("/api/me/ai-library")
+    def my_ai_library(limit: int = Query(60, ge=1, le=200), user=Depends(current_user)):
+        """List unified creation history of both 投資漫畫 and AI 漫畫教材."""
+        return list_user_ai_library(engine.db, user["username"], limit=limit)
+
+    @app.get("/api/me/ai-library/{kind}/{item_id}")
+    def get_my_ai_library_item(kind: str, item_id: int, user=Depends(current_user)):
+        """Load one historical 投資漫畫 or AI 漫畫教材 for reading."""
+        if kind not in ("comic", "lesson"):
+            raise HTTPException(400, "無效的記錄類型")
+        item = get_user_ai_library_item(engine.db, user["username"], kind, item_id)
+        if not item:
+            raise HTTPException(404, "找不到該記錄")
+        return item
+
+    @app.delete("/api/me/ai-library/{kind}/{item_id}")
+    def delete_my_ai_library_item(kind: str, item_id: int, user=Depends(current_user)):
+        """Delete a historical 投資漫畫 or AI 漫畫教材 belonging to the logged-in user."""
+        if kind not in ("comic", "lesson"):
+            raise HTTPException(400, "無效的記錄類型")
+        deleted = delete_user_ai_library_item(engine.db, user["username"], kind, item_id)
+        if deleted:
+            schedule_gcs_sync(db_path)
+        return {"ok": True, "deleted": deleted}
+
     @app.post("/api/ai/comic-page")
     def ai_comic_page(body: ComicPageIn, user=Depends(current_user)):
-        """Render a single educational comic book page on demand (for instant page-turning)."""
-        return generate_classroom_comic_page(body.visual_prompt, page_num=int(body.page_num or 1))
+        """Render a single educational comic/textbook page on demand and persist to history if attached."""
+        res = generate_classroom_comic_page(body.visual_prompt, page_num=int(body.page_num or 1))
+        img_url = str(res.get("image_url") or "")
+        persist_avatar_token(engine.db, img_url)
+        if (
+            body.record_kind in ("comic", "lesson")
+            and body.record_id is not None
+            and body.page_index is not None
+        ):
+            attached = attach_rendered_page_image(
+                engine.db,
+                user["username"],
+                body.record_kind,
+                int(body.record_id),
+                int(body.page_index),
+                img_url,
+                source=str(res.get("source") or "live-ai"),
+            )
+            if attached:
+                schedule_gcs_sync(db_path)
+        return res
 
     @app.get("/api/ai/avatar-image/{token}")
     def ai_avatar_image(token: str):
-        """Serve cached live-generated comic avatar from same-origin ('self') to keep CSP strict."""
-        item = get_cached_avatar(token)
+        """Serve cached or SQLite-persisted comic image from same-origin ('self') to keep CSP strict."""
+        item = get_cached_avatar(token) or load_persisted_avatar_token(engine.db, token)
         if not item:
             return FileResponse(STATIC / "images" / "advisor" / "shinkai_base.png", media_type="image/png")
         data, ctype = item

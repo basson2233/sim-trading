@@ -260,6 +260,7 @@ function renderUniverseChips(matched) {
 }
 
 function showLearnPane(name) {
+  stopLessonVoice();
   CURRICULUM.pane = name;
   $$("#learnSubtabs button").forEach((b) => b.classList.toggle("on", b.dataset.learn === name));
   $("#learnLesson").classList.toggle("hidden", name !== "lesson");
@@ -267,6 +268,270 @@ function showLearnPane(name) {
   $("#learnStatus").classList.toggle("hidden", name !== "status");
   if (name === "status") renderCompliancePanel();
 }
+
+const lessonBook = {
+  lessonId: null,
+  pages: [],
+  index: 0,
+  loadingMap: {},
+  isHistorical: false,
+  latestId: null,
+  voiceHooked: false,
+};
+
+function getLessonVoiceCtrl() {
+  return (typeof window.getTradeAiCtrl === "function") ? window.getTradeAiCtrl() : null;
+}
+
+function stopLessonVoice() {
+  const ctrl = getLessonVoiceCtrl();
+  if (ctrl && ctrl.isSpeaking()) ctrl.stopSpeak();
+}
+
+function ensureLessonPageImage(idx) {
+  const p = lessonBook.pages[idx];
+  if (!p || p.image_url || lessonBook.loadingMap[idx] || !lessonBook.lessonId) return;
+  lessonBook.loadingMap[idx] = true;
+  const myLessonId = lessonBook.lessonId;
+  api("/api/ai/comic-page", {
+    method: "POST",
+    body: {
+      visual_prompt: p.visual_prompt || p.caption || p.title || "",
+      page_num: idx + 1,
+      record_kind: "lesson",
+      record_id: myLessonId,
+      page_index: idx,
+    },
+  })
+    .then((res) => {
+      if (lessonBook.lessonId !== myLessonId || !res || !res.image_url) return;
+      p.image_url = res.image_url;
+      if (lessonBook.index === idx) renderLessonMangaPage(idx, null);
+    })
+    .catch(() => {})
+    .finally(() => { lessonBook.loadingMap[idx] = false; });
+}
+
+function syncLessonReadBtn() {
+  const btn = $("#lessonReadBtn");
+  const ctrl = getLessonVoiceCtrl();
+  if (!btn || !ctrl) return;
+  const speaking = ctrl.isSpeaking();
+  btn.textContent = speaking ? "⏹️ 停止朗讀" : "🔊 朗讀本頁";
+  btn.classList.toggle("stop-voice", speaking);
+  btn.classList.toggle("ghost", !speaking);
+}
+
+function renderLessonMangaPage(idx, flipDir) {
+  const card = $("#lessonComicCard");
+  const pages = lessonBook.pages || [];
+  if (!card || !pages.length) return;
+  const total = pages.length;
+  lessonBook.index = Math.max(0, Math.min(total - 1, idx));
+  const p = pages[lessonBook.index];
+
+  ensureLessonPageImage(lessonBook.index);
+  if (lessonBook.index + 1 < total) ensureLessonPageImage(lessonBook.index + 1);
+
+  card.classList.remove("flip-next", "flip-prev");
+  if (flipDir === "next" || flipDir === "prev") {
+    void card.offsetWidth;
+    card.classList.add(flipDir === "next" ? "flip-next" : "flip-prev");
+  }
+
+  const imgHtml = p.image_url
+    ? `<img src="${esc(p.image_url)}" alt="">`
+    : `<div class="comic-page-loading">🎨 正在繪製第 ${lessonBook.index + 1} 頁漫畫教材插圖…</div>`;
+
+  card.innerHTML =
+    `<div class="comic-book-img-wrap">` +
+      imgHtml +
+      `<span class="comic-panel-num">${esc(p.title || ("第 " + (lessonBook.index + 1) + " 頁"))}</span>` +
+      `<div class="comic-book-speech"></div>` +
+    `</div>` +
+    `<div class="lesson-manga-notes">` +
+      `<div class="lesson-manga-cap"></div>` +
+      (p.key_point ? `<div class="lesson-key-point"></div>` : "") +
+    `</div>`;
+  card.querySelector(".comic-book-speech").textContent = p.dialogue || p.caption || "";
+  card.querySelector(".lesson-manga-cap").textContent = p.caption || "";
+  if (p.key_point) {
+    card.querySelector(".lesson-key-point").textContent = `📌 本頁重點：${p.key_point}`;
+  }
+
+  const counter = $("#lessonPageCounter");
+  const dots = $("#lessonPageDots");
+  const prevBtn = $("#lessonPrevBtn");
+  const nextBtn = $("#lessonNextBtn");
+  const goQuizBtn = $("#lessonGoQuizBtn");
+  if (counter) counter.textContent = `第 ${lessonBook.index + 1} / ${total} 頁`;
+  if (prevBtn) prevBtn.disabled = lessonBook.index === 0;
+  if (nextBtn) {
+    nextBtn.disabled = lessonBook.index === total - 1;
+    nextBtn.textContent = lessonBook.index === total - 1 ? "已到最後一頁 ✓" : "下一頁 ▶";
+  }
+  if (goQuizBtn) goQuizBtn.classList.toggle("hidden", lessonBook.index !== total - 1);
+  if (dots) {
+    dots.innerHTML = pages.map((_, i) =>
+      `<button type="button" class="comic-dot${i === lessonBook.index ? " on" : ""}" data-lpage="${i}" aria-label="教材第 ${i + 1} 頁"></button>`
+    ).join("");
+  }
+  syncLessonReadBtn();
+}
+
+function paintAiLessonView(ai, levels, generating) {
+  CURRICULUM.displayTitle = "AI 專屬教材";
+  $("#learnTitle").textContent = CURRICULUM.displayTitle;
+  $("#learnWeekBadge").textContent = `Lv.${ai.level} ${ai.level_name}・${ai.level_topic}`;
+
+  const genNote = generating
+    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新漫畫教材、配套小測與持倉推薦…</div>`
+    : "";
+  const histBanner = lessonBook.isHistorical
+    ? `<div class="hist-banner"><span>📜 正在回看往期漫畫教材（${esc(ai.title || "")}）</span><button type="button" class="btn ghost small" id="lessonBackLatestBtn">↩️ 返回最新一期教材</button></div>`
+    : "";
+  const src = ai.comic_title ? `<div class="lv-note">📖 根據漫畫《${esc(ai.comic_title)}》生成</div>` : "";
+  const actions =
+    `<div class="lv-actions">` +
+      `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成漫畫教材" : "生成我的專屬漫畫教材"}</button>` +
+      `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
+      `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
+    `</div>`;
+
+  const pages = Array.isArray(ai.pages) && ai.pages.length ? ai.pages : [];
+  lessonBook.lessonId = ai.id;
+  lessonBook.pages = pages.map((p) => Object.assign({}, p));
+  lessonBook.index = 0;
+  lessonBook.loadingMap = {};
+
+  const mangaReaderHtml = pages.length
+    ? `<div class="lesson-manga-wrap">` +
+        `<h2 style="margin:4px 0 8px;font-size:18px">${esc(ai.title || "")}</h2>` +
+        `<div id="lessonComicStage" class="comic-book-stage"><div id="lessonComicCard" class="comic-page-card"></div></div>` +
+        `<div class="comic-nav-bar">` +
+          `<button type="button" id="lessonPrevBtn" class="btn ghost">◀ 上一頁</button>` +
+          `<div class="comic-nav-mid">` +
+            `<span id="lessonPageCounter" class="comic-page-counter">第 1 / ${pages.length} 頁</span>` +
+            `<div id="lessonPageDots" class="comic-page-dots"></div>` +
+          `</div>` +
+          `<div style="display:flex;gap:8px;flex-wrap:wrap">` +
+            `<button type="button" id="lessonReadBtn" class="btn ghost small">🔊 朗讀本頁</button>` +
+            `<button type="button" id="lessonNextBtn" class="btn primary">下一頁 ▶</button>` +
+            `<button type="button" id="lessonGoQuizBtn" class="btn primary hidden">✍️ 去完成本課小測 →</button>` +
+          `</div>` +
+        `</div>` +
+      `</div>` +
+      `<details class="lesson-full-md"><summary>📄 展開全課文字講義總覽</summary><div style="margin-top:10px">${mdToHtml(ai.markdown)}</div></details>`
+    : mdToHtml(ai.markdown);
+
+  $("#learnLesson").innerHTML = renderLevelBar(ai, levels) + genNote + histBanner + src + actions + mangaReaderHtml;
+
+  if (pages.length) {
+    renderLessonMangaPage(0, null);
+    if ($("#lessonPrevBtn")) {
+      $("#lessonPrevBtn").addEventListener("click", () => {
+        if (lessonBook.index > 0) {
+          stopLessonVoice();
+          renderLessonMangaPage(lessonBook.index - 1, "prev");
+        }
+      });
+    }
+    if ($("#lessonNextBtn")) {
+      $("#lessonNextBtn").addEventListener("click", () => {
+        if (lessonBook.index + 1 < lessonBook.pages.length) {
+          stopLessonVoice();
+          renderLessonMangaPage(lessonBook.index + 1, "next");
+        }
+      });
+    }
+    if ($("#lessonPageDots")) {
+      $("#lessonPageDots").addEventListener("click", (e) => {
+        const d = e.target.closest("[data-lpage]");
+        if (!d) return;
+        const target = Number(d.dataset.lpage);
+        if (!isNaN(target) && target !== lessonBook.index) {
+          stopLessonVoice();
+          renderLessonMangaPage(target, target > lessonBook.index ? "next" : "prev");
+        }
+      });
+    }
+    if ($("#lessonGoQuizBtn")) {
+      $("#lessonGoQuizBtn").addEventListener("click", () => showLearnPane("mc"));
+    }
+    const readBtn = $("#lessonReadBtn");
+    const ctrl = getLessonVoiceCtrl();
+    if (readBtn && ctrl) {
+      if (!lessonBook.voiceHooked) {
+        lessonBook.voiceHooked = true;
+        ctrl.onSpeakingChange(() => syncLessonReadBtn());
+      }
+      readBtn.addEventListener("click", () => {
+        if (ctrl.isSpeaking()) {
+          ctrl.stopSpeak();
+          return;
+        }
+        const p = lessonBook.pages[lessonBook.index];
+        if (p) ctrl.speak((p.dialogue || p.caption || "").trim(), "speaking");
+      });
+    }
+  }
+
+  if ($("#lessonBackLatestBtn")) {
+    $("#lessonBackLatestBtn").addEventListener("click", async () => {
+      stopLessonVoice();
+      lessonBook.isHistorical = false;
+      await renderLesson();
+      renderMcForm();
+    });
+  }
+  wireLessonActionButtons();
+}
+
+function wireLessonActionButtons() {
+  const libBtn = $("#learnLibraryBtn");
+  if (libBtn && typeof window.openAiLibraryModal === "function") {
+    libBtn.addEventListener("click", () => window.openAiLibraryModal("lesson"));
+  }
+  const btn = $("#aiLessonGenBtn");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      stopLessonVoice();
+      btn.disabled = true;
+      btn.textContent = "⏳ 生成漫畫教材與小測中（約 20 秒）…";
+      CURRICULUM.aiQuizRetry = false;
+      lessonBook.isHistorical = false;
+      try {
+        const res = await api("/api/me/ai-lesson/generate", {method: "POST"});
+        if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
+        if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+      } catch (e) { toast(e.message); }
+      await renderLesson();
+      renderMcForm();
+      updateSideSummary();
+      if (CURRICULUM.pane === "status") renderCompliancePanel();
+    });
+  }
+}
+
+window.openSavedAiLesson = (lessonObj) => {
+  if (!lessonObj) return;
+  stopLessonVoice();
+  CURRICULUM.aiLesson = lessonObj;
+  CURRICULUM.aiQuizRetry = false;
+  lessonBook.isHistorical = !!(lessonBook.latestId && lessonObj.id !== lessonBook.latestId);
+  paintAiLessonView(lessonObj, CURRICULUM.aiLevels || [], false);
+  showLearnPane("lesson");
+  renderMcForm();
+  renderUniverseChips();
+  updateSideSummary();
+};
+
+window.onAiLibraryDeleted = (kind, itemId) => {
+  if (kind === "lesson" && CURRICULUM.aiLesson && CURRICULUM.aiLesson.id === itemId) {
+    lessonBook.isHistorical = false;
+    renderLesson().then(() => renderMcForm());
+  }
+};
 
 function renderLevelBar(ai, levels) {
   const lv = ai ? ai.level : 0;
@@ -289,43 +554,33 @@ async function renderLesson() {
   const ai = data && data.lesson;
   const levels = (data && data.levels) || [];
   const generating = !!(data && data.generating);
+  CURRICULUM.aiLevels = levels;
   CURRICULUM.aiLesson = ai || null;
+  lessonBook.latestId = ai ? ai.id : null;
+  lessonBook.isHistorical = false;
   if (data && data.recommendations) CURRICULUM.aiRecs = data.recommendations;
   CURRICULUM._wasGenerating = generating;
 
-  const genNote = generating
-    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新教材、配套小測與持倉推薦…</div>`
-    : "";
-  const actions = `<div class="lv-actions"><button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成教材" : "生成我的專屬教材"}</button><span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span></div>`;
   if (ai) {
-    CURRICULUM.displayTitle = "AI 專屬教材";
-    $("#learnTitle").textContent = CURRICULUM.displayTitle;
-    $("#learnWeekBadge").textContent = `Lv.${ai.level} ${ai.level_name}・${ai.level_topic}`;
-    const src = ai.comic_title ? `<div class="lv-note">📖 根據漫畫《${esc(ai.comic_title)}》生成</div>` : "";
-    $("#learnLesson").innerHTML = renderLevelBar(ai, levels) + genNote + src + actions + mdToHtml(ai.markdown);
+    paintAiLessonView(ai, levels, generating);
   } else {
+    lessonBook.lessonId = null;
+    lessonBook.pages = [];
     $("#learnWeekBadge").textContent = (CURRICULUM.mc && CURRICULUM.mc.title) || "基本面選股入門";
+    const genNote = generating
+      ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新漫畫教材、配套小測與持倉推薦…</div>`
+      : "";
+    const actions =
+      `<div class="lv-actions">` +
+        `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 生成我的專屬漫畫教材</button>` +
+        `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
+        `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
+      `</div>`;
     const intro = levels.length
-      ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 生成專屬教材、配套小測與 3 隻推薦選股。</div>`
+      ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 生成漫畫課本、配套小測與 3 隻推薦選股。</div>`
       : "";
     $("#learnLesson").innerHTML = (levels.length ? renderLevelBar(null, levels) : "") + genNote + intro + (levels.length ? actions : "") + mdToHtml(CURRICULUM.lessonMd);
-  }
-  const btn = $("#aiLessonGenBtn");
-  if (btn) {
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      btn.textContent = "⏳ 生成教材與小測中（約 20 秒）…";
-      CURRICULUM.aiQuizRetry = false;
-      try {
-        const res = await api("/api/me/ai-lesson/generate", {method: "POST"});
-        if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
-        if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
-      } catch (e) { toast(e.message); }
-      await renderLesson();
-      renderMcForm();
-      updateSideSummary();
-      if (CURRICULUM.pane === "status") renderCompliancePanel();
-    });
+    wireLessonActionButtons();
   }
   clearTimeout(aiLessonPollTimer);
   if (generating) {
@@ -519,7 +774,7 @@ async function onMcSubmit(e) {
     try {
       const res = await api("/api/me/ai-lesson/quiz/submit", {
         method: "POST",
-        body: { answers },
+        body: { answers, lesson_id: CURRICULUM.aiLesson.id },
       });
       CURRICULUM.aiQuizRetry = false;
       CURRICULUM.aiLesson.quiz.attempt = {
@@ -623,7 +878,7 @@ async function renderCompliancePanel() {
   box.innerHTML = `<p class="muted">載入 AI 持倉推薦中…</p>`;
 
   const data = await fetchAiLesson();
-  if (data && data.lesson) CURRICULUM.aiLesson = data.lesson;
+  if (data && data.lesson && !lessonBook.isHistorical) CURRICULUM.aiLesson = data.lesson;
   if (data && data.recommendations) CURRICULUM.aiRecs = data.recommendations;
   const recs = CURRICULUM.aiRecs;
 
@@ -806,6 +1061,12 @@ async function loadLearnTab() {
       if (local && local.details) CURRICULUM.lastSubmit = local;
     }
     await renderLesson();
+    if (window._pendingSavedLesson) {
+      const pending = window._pendingSavedLesson;
+      window._pendingSavedLesson = null;
+      window.openSavedAiLesson(pending);
+      return;
+    }
     renderMcForm();
     showLearnPane(CURRICULUM.pane || "lesson");
     updateSideSummary();

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -61,25 +62,81 @@ _gen_lock = threading.Lock()
 
 
 def ensure_lesson_schema(db: Any) -> None:
-    """Create or migrate ai_lessons and ai_recommendations tables safely."""
+    """Create or migrate ai_lessons, ai_comics, ai_image_blobs, and ai_recommendations tables safely."""
     db.execute(
         "CREATE TABLE IF NOT EXISTS ai_lessons ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, level INTEGER NOT NULL, "
         "title TEXT NOT NULL, markdown TEXT NOT NULL, comic_title TEXT, created_at TEXT NOT NULL, "
-        "quiz_json TEXT, quiz_attempt_json TEXT)"
+        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT)"
     )
     cols = {r[1] for r in db.execute("PRAGMA table_info(ai_lessons)").fetchall()}
     if "quiz_json" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN quiz_json TEXT")
     if "quiz_attempt_json" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN quiz_attempt_json TEXT")
+    if "pages_json" not in cols:
+        db.execute("ALTER TABLE ai_lessons ADD COLUMN pages_json TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_lessons_user ON ai_lessons(username, id)")
+
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS ai_comics ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, title TEXT NOT NULL, "
+        "lesson_tip TEXT, panels_json TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_ai_comics_user ON ai_comics(username, id)")
+
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS ai_image_blobs ("
+        "token TEXT PRIMARY KEY, data BLOB NOT NULL, ctype TEXT NOT NULL, created_epoch REAL NOT NULL)"
+    )
 
     db.execute(
         "CREATE TABLE IF NOT EXISTS ai_recommendations ("
         "username TEXT PRIMARY KEY, lesson_id INTEGER, level INTEGER NOT NULL DEFAULT 1, "
         "recs_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
     )
+
+
+def persist_avatar_token(db: Any, image_url: str, max_blobs: int = 120) -> None:
+    """Persist cached generated manga image bytes to SQLite so historical pages remain viewable."""
+    url = str(image_url or "").strip()
+    prefix = "/api/ai/avatar-image/"
+    if not url.startswith(prefix):
+        return
+    token = url[len(prefix):].split("?")[0].strip()
+    if not token:
+        return
+    from .comic_avatar import get_cached_avatar
+
+    item = get_cached_avatar(token)
+    if not item:
+        return
+    data, ctype = item
+    ensure_lesson_schema(db)
+    db.execute(
+        "INSERT OR REPLACE INTO ai_image_blobs(token, data, ctype, created_epoch) VALUES (?,?,?,?)",
+        (token, sqlite3.Binary(data), ctype, time.time()),
+    )
+    db.execute(
+        "DELETE FROM ai_image_blobs WHERE token NOT IN "
+        "(SELECT token FROM ai_image_blobs ORDER BY created_epoch DESC LIMIT ?)",
+        (int(max_blobs),),
+    )
+
+
+def load_persisted_avatar_token(db: Any, token: str) -> tuple[bytes, str] | None:
+    """Load persisted manga image bytes from SQLite and warm in-memory cache."""
+    if not token:
+        return None
+    ensure_lesson_schema(db)
+    row = db.execute("SELECT data, ctype FROM ai_image_blobs WHERE token = ?", (token,)).fetchone()
+    if not row:
+        return None
+    data, ctype = bytes(row[0]), str(row[1])
+    from .comic_avatar import _cache_put
+
+    _cache_put(token, data, ctype, "persisted")
+    return data, ctype
 
 
 def _held_symbols(positions: list[dict[str, Any]] | None) -> list[str]:
@@ -328,11 +385,159 @@ def public_ai_quiz(quiz_list: list[dict[str, Any]], attempt: dict[str, Any] | No
     }
 
 
+_CN_STEPS = ("第一步", "第二步", "第三步", "第四步", "第五步", "第六步")
+
+
+def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict[str, Any] | None) -> list[dict[str, Any]]:
+    story = story or {}
+    comic = comic or {}
+    lv = max(1, min(5, int(level)))
+    info = LEVELS[lv - 1]
+    positions = story.get("positions") or []
+    syms = "、".join(str(p.get("symbol")) for p in positions[:5] if p.get("symbol")) or "暂未持仓"
+    comic_title = str(comic.get("title") or "投资实战课堂").strip()
+    comic_tip = str(comic.get("lesson") or "").strip() or "避免仓位过度集中，学会跨行业均衡配置"
+    equity = (story.get("total") or {}).get("equity")
+    eq_txt = f"{float(equity):,.0f}" if equity is not None else "1,000,000"
+
+    raw_pages = [
+        {
+            "title": "第一步：回顾漫画重点与账户体检",
+            "dialogue": f"刚才在《{comic_title[:16]}》里，老师指出核心问题就是：{comic_tip[:30]}。",
+            "caption": f"你的模拟账户当前总净值约 {eq_txt} 美元，持仓包括：{syms}。先把账户全景看清楚。",
+            "key_point": "复盘第一步不是盯涨跌，而是看清自己持有什么、风险集中在哪。",
+            "visual_prompt": "university student holding glowing tablet showing portfolio dashboard in sunlit classroom, young female financial mentor pointing warmly at tablet",
+        },
+        {
+            "title": f"第二步：认识 Lv.{lv} 核心主题——{info['topic']}",
+            "dialogue": f"今天这节 Lv.{lv} {info['name']}课，我们聚焦「{info['topic']}」，一步一步拆解！",
+            "caption": f"围绕「{info['topic']}」，理财老师在黑板列出最关键的判断思路，帮你建立清晰投资框架。",
+            "key_point": f"先搞懂买每只股票的逻辑，再决定买多少，做到心里有数。",
+            "visual_prompt": "energetic young female financial mentor writing clear framework steps on green classroom chalkboard with sunbeams streaming through windows",
+        },
+        {
+            "title": "第三步：算清你的仓位与行业相关性",
+            "dialogue": "算算看：单一持股如果超过总资产三成，一次大跌就会让你很难受哦！",
+            "caption": f"检视当前持仓（{syms}）：同板块股票往往同涨同跌，建议把单只股票控制在 15%~30% 以内。",
+            "key_point": "单只股票仓位建议不超过 15%~30%，避免同一赛道风险重复叠加。",
+            "visual_prompt": "mentor standing beside classroom projector showing sector pie chart and risk meter, student leaning forward taking notes",
+        },
+        {
+            "title": "第四步：用宽基 ETF 与跨行业龙头打底",
+            "dialogue": "试试用 SPY、QQQ 做稳健底仓，再搭配医疗、金融或必需消费龙头分散风险！",
+            "caption": "宽基 ETF 自带一篮子行业分散效果，搭配不同景气周期的企业，能显著平滑净值回撤。",
+            "key_point": "分散不是换股票名字，而是跨行业、跨资产类别配置。",
+            "visual_prompt": "mentor smiling explaining diversification diagram on illuminated whiteboard overlooking clouds outside large university window",
+        },
+        {
+            "title": "第五步：动手练习与本级升级条件",
+            "dialogue": "课后先做 5 题「小测」，再去「推荐／加成」从 3 只股票里挑 1 只试试优化组合吧！",
+            "caption": "通过本课小测（≥4/5）并在「推荐／加成」买入 1 只推荐美股，即可领取 1% 资金加成并解锁下一轮进阶。",
+            "key_point": "学练结合：小测及格 + 3 选 1 实战买入，才算真正掌握本级内容。",
+            "visual_prompt": "golden hour sunset light flooding classroom, mentor giving encouraging thumbs up while university student smiles confidently with notebook",
+        },
+    ]
+    return [
+        {
+            "page": i + 1,
+            "title": p["title"],
+            "dialogue": p["dialogue"],
+            "caption": p["caption"],
+            "key_point": p["key_point"],
+            "visual_prompt": p["visual_prompt"],
+            "image_url": "",
+            "source": "pending",
+        }
+        for i, p in enumerate(raw_pages)
+    ]
+
+
+def _normalize_lesson_pages(raw_pages: Any, level: int, comic: dict[str, Any] | None, story: dict[str, Any] | None) -> list[dict[str, Any]]:
+    fallback = _fallback_lesson_pages(level, comic, story)
+    cleaned: list[dict[str, Any]] = []
+    if isinstance(raw_pages, list):
+        for idx, p in enumerate(raw_pages[:6]):
+            if not isinstance(p, dict):
+                continue
+            title = str(p.get("title") or "").strip()
+            dialogue = str(p.get("dialogue") or "").strip()
+            caption = str(p.get("caption") or "").strip()
+            key_point = str(p.get("key_point") or p.get("point") or "").strip()
+            visual = str(p.get("visual_prompt") or "").strip()
+            if not (dialogue or caption):
+                continue
+            step_prefix = _CN_STEPS[min(len(cleaned), len(_CN_STEPS) - 1)]
+            if not title:
+                title = f"{step_prefix}：核心解析"
+            elif step_prefix not in title and not title.startswith("第"):
+                title = f"{step_prefix}：{title}"
+            cleaned.append({
+                "page": len(cleaned) + 1,
+                "title": title[:40],
+                "dialogue": (dialogue or caption)[:120],
+                "caption": (caption or dialogue)[:160],
+                "key_point": (key_point or caption or dialogue)[:90],
+                "visual_prompt": (visual or f"Makoto Shinkai classroom scene teaching step {len(cleaned) + 1}: {title}")[:220],
+                "image_url": str(p.get("image_url") or ""),
+                "source": str(p.get("source") or "pending"),
+            })
+    if len(cleaned) < 3:
+        return fallback
+    return cleaned
+
+
+def _pages_to_markdown(title: str, comic_title: str, pages: list[dict[str, Any]]) -> str:
+    lines = [f"# {title}", ""]
+    if comic_title:
+        lines.append(f"> 本课根据你观看的漫画《{comic_title}》生成。")
+        lines.append("")
+    for p in pages:
+        lines.append(f"## {p['title']}")
+        lines.append("")
+        if p.get("dialogue"):
+            lines.append(f"💬 **老师讲解**：「{p['dialogue']}」")
+            lines.append("")
+        if p.get("caption"):
+            lines.append(p["caption"])
+            lines.append("")
+        if p.get("key_point"):
+            lines.append(f"- **本页重点**：{p['key_point']}")
+            lines.append("")
+    return "\n".join(lines).strip()
+
+
+def _markdown_to_pages_backfill(level: int, title: str, markdown: str, comic_title: str) -> list[dict[str, Any]]:
+    """Convert a legacy Markdown-only lesson into structured manga textbook pages."""
+    sections = re.split(r"(?m)^##\s+", str(markdown or "").strip())
+    parsed: list[dict[str, Any]] = []
+    for sec in sections[1:]:
+        sec_lines = [ln.strip() for ln in sec.splitlines() if ln.strip()]
+        if not sec_lines:
+            continue
+        heading = sec_lines[0][:40]
+        body_lines = [re.sub(r"^[*\->\d.\s]+", "", ln) for ln in sec_lines[1:]]
+        body_text = " ".join(body_lines).strip()
+        if not body_text:
+            continue
+        parsed.append({
+            "title": heading,
+            "dialogue": body_text[:72],
+            "caption": body_text[:150],
+            "key_point": (body_lines[-1] if body_lines else body_text)[:80],
+            "visual_prompt": f"young female financial mentor teaching {heading} in sunlit university classroom",
+        })
+    if len(parsed) >= 3:
+        return _normalize_lesson_pages(parsed[:6], level, {"title": comic_title}, {})
+    return _fallback_lesson_pages(level, {"title": comic_title}, {})
+
+
 def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
     row_id, level_raw, title, markdown, comic_title, created_at, quiz_raw, attempt_raw = (
         row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]
     )
+    pages_raw = row[8] if len(row) > 8 else None
     lv = max(1, min(5, int(level_raw)))
+
     quiz_list: list[dict[str, Any]] | None = None
     if quiz_raw:
         try:
@@ -348,6 +553,25 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
                 db.execute(
                     "UPDATE ai_lessons SET quiz_json = ? WHERE id = ?",
                     (json.dumps(quiz_list, ensure_ascii=False), row_id),
+                )
+            except Exception:
+                pass
+
+    pages: list[dict[str, Any]] | None = None
+    if pages_raw:
+        try:
+            parsed_pages = json.loads(pages_raw)
+            if isinstance(parsed_pages, list) and len(parsed_pages) >= 3:
+                pages = parsed_pages[:6]
+        except Exception:
+            pages = None
+    if pages is None:
+        pages = _markdown_to_pages_backfill(lv, title, markdown, comic_title or "")
+        if db is not None:
+            try:
+                db.execute(
+                    "UPDATE ai_lessons SET pages_json = ? WHERE id = ?",
+                    (json.dumps(pages, ensure_ascii=False), row_id),
                 )
             except Exception:
                 pass
@@ -368,6 +592,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         "level_topic": LEVELS[lv - 1]["topic"],
         "title": title,
         "markdown": markdown,
+        "pages": pages,
         "comic_title": comic_title or "",
         "created_at": created_at,
         "quiz": public_ai_quiz(quiz_list, attempt, row_id),
@@ -378,7 +603,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
 def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     ensure_lesson_schema(db)
     row = db.execute(
-        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json "
+        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
         "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
         (username,),
     ).fetchone()
@@ -388,13 +613,20 @@ def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     return lesson_dict
 
 
-def _get_raw_quiz(db: Any, username: str) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None] | None:
+def _get_raw_quiz(db: Any, username: str, lesson_id: int | None = None) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None] | None:
     ensure_lesson_schema(db)
-    row = db.execute(
-        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json "
-        "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
-        (username,),
-    ).fetchone()
+    if lesson_id is not None:
+        row = db.execute(
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "FROM ai_lessons WHERE username = ? AND id = ?",
+            (username, int(lesson_id)),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
+            (username,),
+        ).fetchone()
     if not row:
         return None
     lesson_dict, quiz_list, attempt = _row_to_lesson_dict(row, db=db)
@@ -414,17 +646,223 @@ def _save_lesson(
     markdown: str,
     comic_title: str,
     quiz_list: list[dict[str, Any]],
+    pages: list[dict[str, Any]],
 ) -> int:
     ensure_lesson_schema(db)
     now = datetime.now(timezone.utc).isoformat()
-    # Replace previous lesson: keep only the newest one per user
-    db.execute("DELETE FROM ai_lessons WHERE username = ?", (username,))
+    # Keep previous lessons so users can revisit past manga textbooks in 生成記錄
     cur = db.execute(
-        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json) "
-        "VALUES (?,?,?,?,?,?,?,NULL)",
-        (username, level, title, markdown, comic_title, now, json.dumps(quiz_list, ensure_ascii=False)),
+        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json) "
+        "VALUES (?,?,?,?,?,?,?,NULL,?)",
+        (
+            username,
+            level,
+            title,
+            markdown,
+            comic_title,
+            now,
+            json.dumps(quiz_list, ensure_ascii=False),
+            json.dumps(pages, ensure_ascii=False),
+        ),
     )
     return int(cur.lastrowid)
+
+
+def save_comic_record(db: Any, username: str, comic: dict[str, Any]) -> int:
+    """Persist a generated 投資漫畫 so users can browse and revisit it in 生成記錄."""
+    ensure_lesson_schema(db)
+    now = datetime.now(timezone.utc).isoformat()
+    panels = comic.get("panels") or []
+    for p in panels:
+        if isinstance(p, dict) and p.get("image_url"):
+            persist_avatar_token(db, str(p["image_url"]))
+    cur = db.execute(
+        "INSERT INTO ai_comics(username, title, lesson_tip, panels_json, created_at) VALUES (?,?,?,?,?)",
+        (
+            username,
+            str(comic.get("title") or "我的投資實戰課堂漫畫")[:120],
+            str(comic.get("lesson") or "")[:300],
+            json.dumps(panels, ensure_ascii=False),
+            now,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def attach_rendered_page_image(
+    db: Any,
+    username: str,
+    kind: str,
+    record_id: int,
+    page_index: int,
+    image_url: str,
+    source: str = "live-ai",
+) -> bool:
+    """Save on-demand rendered page image_url back onto its comic or lesson history record."""
+    if not image_url or kind not in ("comic", "lesson"):
+        return False
+    ensure_lesson_schema(db)
+    persist_avatar_token(db, image_url)
+    idx = int(page_index)
+    if idx < 0:
+        return False
+
+    if kind == "comic":
+        row = db.execute(
+            "SELECT panels_json FROM ai_comics WHERE id = ? AND username = ?",
+            (int(record_id), username),
+        ).fetchone()
+        if not row:
+            return False
+        try:
+            panels = json.loads(row[0])
+        except Exception:
+            return False
+        if not isinstance(panels, list) or idx >= len(panels):
+            return False
+        panels[idx]["image_url"] = image_url
+        panels[idx]["source"] = source or "live-ai"
+        db.execute(
+            "UPDATE ai_comics SET panels_json = ? WHERE id = ? AND username = ?",
+            (json.dumps(panels, ensure_ascii=False), int(record_id), username),
+        )
+        return True
+
+    row = db.execute(
+        "SELECT pages_json FROM ai_lessons WHERE id = ? AND username = ?",
+        (int(record_id), username),
+    ).fetchone()
+    if not row or not row[0]:
+        return False
+    try:
+        pages = json.loads(row[0])
+    except Exception:
+        return False
+    if not isinstance(pages, list) or idx >= len(pages):
+        return False
+    pages[idx]["image_url"] = image_url
+    pages[idx]["source"] = source or "live-ai"
+    db.execute(
+        "UPDATE ai_lessons SET pages_json = ? WHERE id = ? AND username = ?",
+        (json.dumps(pages, ensure_ascii=False), int(record_id), username),
+    )
+    return True
+
+
+def list_user_ai_library(db: Any, username: str, limit: int = 60) -> dict[str, Any]:
+    """List unified 投資漫畫 & AI 漫畫教材 creation history for `username`."""
+    ensure_lesson_schema(db)
+    comics = db.execute(
+        "SELECT id, title, lesson_tip, panels_json, created_at FROM ai_comics WHERE username = ? ORDER BY id DESC LIMIT ?",
+        (username, int(limit)),
+    ).fetchall()
+    lessons = db.execute(
+        "SELECT id, level, title, comic_title, pages_json, created_at FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT ?",
+        (username, int(limit)),
+    ).fetchall()
+
+    latest_lesson_id = lessons[0][0] if lessons else None
+    merged: list[dict[str, Any]] = []
+
+    for cid, ctitle, ctip, panels_raw, created_at in comics:
+        try:
+            panels = json.loads(panels_raw) if panels_raw else []
+        except Exception:
+            panels = []
+        cover = (panels[0].get("image_url") if panels and isinstance(panels[0], dict) else "") or "/static/images/advisor/shinkai_base.png"
+        merged.append({
+            "kind": "comic",
+            "id": cid,
+            "title": ctitle,
+            "subtitle": ctip or "",
+            "level": None,
+            "level_name": "",
+            "page_count": len(panels),
+            "cover_url": cover,
+            "is_current_lesson": False,
+            "created_at": created_at,
+        })
+
+    for lid, lv_raw, ltitle, comic_title, pages_raw, created_at in lessons:
+        lv = max(1, min(5, int(lv_raw)))
+        try:
+            pages = json.loads(pages_raw) if pages_raw else []
+        except Exception:
+            pages = []
+        cover = (pages[0].get("image_url") if pages and isinstance(pages[0], dict) else "") or "/static/images/advisor/shinkai_base.png"
+        merged.append({
+            "kind": "lesson",
+            "id": lid,
+            "title": ltitle,
+            "subtitle": f"對應漫畫：《{comic_title}》" if comic_title else LEVELS[lv - 1]["topic"],
+            "level": lv,
+            "level_name": LEVELS[lv - 1]["name"],
+            "page_count": len(pages) or 5,
+            "cover_url": cover,
+            "is_current_lesson": (lid == latest_lesson_id),
+            "created_at": created_at,
+        })
+
+    merged.sort(key=lambda x: (str(x.get("created_at") or ""), int(x.get("id") or 0)), reverse=True)
+    return {
+        "items": merged[:limit],
+        "counts": {
+            "all": len(comics) + len(lessons),
+            "comic": len(comics),
+            "lesson": len(lessons),
+        },
+    }
+
+
+def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) -> dict[str, Any] | None:
+    """Fetch a full historical 投資漫畫 or AI 漫畫教材 owned by `username`."""
+    ensure_lesson_schema(db)
+    if kind == "comic":
+        row = db.execute(
+            "SELECT id, title, lesson_tip, panels_json, created_at FROM ai_comics WHERE id = ? AND username = ?",
+            (int(item_id), username),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            panels = json.loads(row[3]) if row[3] else []
+        except Exception:
+            panels = []
+        return {
+            "kind": "comic",
+            "id": row[0],
+            "title": row[1],
+            "lesson": row[2] or "",
+            "panels": panels,
+            "created_at": row[4],
+        }
+    if kind == "lesson":
+        row = db.execute(
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json "
+            "FROM ai_lessons WHERE id = ? AND username = ?",
+            (int(item_id), username),
+        ).fetchone()
+        if not row:
+            return None
+        lesson_dict, _, _ = _row_to_lesson_dict(row, db=db)
+        return {"kind": "lesson", **lesson_dict}
+    return None
+
+
+def delete_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) -> bool:
+    """Delete one historical 投資漫畫 or AI 漫畫教材 strictly owned by `username`."""
+    ensure_lesson_schema(db)
+    if kind == "comic":
+        before = db.execute("SELECT COUNT(*) FROM ai_comics WHERE id = ? AND username = ?", (int(item_id), username)).fetchone()[0]
+        db.execute("DELETE FROM ai_comics WHERE id = ? AND username = ?", (int(item_id), username))
+        after = db.execute("SELECT COUNT(*) FROM ai_comics WHERE id = ? AND username = ?", (int(item_id), username)).fetchone()[0]
+        return after < before
+    if kind == "lesson":
+        before = db.execute("SELECT COUNT(*) FROM ai_lessons WHERE id = ? AND username = ?", (int(item_id), username)).fetchone()[0]
+        db.execute("DELETE FROM ai_lessons WHERE id = ? AND username = ?", (int(item_id), username))
+        after = db.execute("SELECT COUNT(*) FROM ai_lessons WHERE id = ? AND username = ?", (int(item_id), username)).fetchone()[0]
+        return after < before
+    return False
 
 
 def save_recommendations(
@@ -503,7 +941,7 @@ def _llm_lesson(
     prev_level: int | None,
     comic: dict[str, Any],
     story: dict[str, Any],
-) -> tuple[int, str, str, list[dict[str, Any]], str, list[dict[str, Any]]] | None:
+) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]]] | None:
     from .ai_agent import get_deepseek_config
 
     cfg = get_deepseek_config()
@@ -539,16 +977,18 @@ def _llm_lesson(
         default=str,
     )
     system = (
-        "你是一位耐心的投资理财课程设计师，为模拟美股交易平台的学生编写个性化教材、配套小测和持仓选股推荐。全程使用标准普通话（简体中文，不要粤语）。\n"
+        "你是一位耐心的投资理财漫画教材设计师，为模拟美股交易平台的学生编写「漫画教学分镜课本」、配套小测和持仓选股推荐。全程使用标准普通话（简体中文，不要粤语）。\n"
         f"课程共 5 个等级，从初阶到高阶：{levels_desc}。\n"
         "规则：\n"
         "1. 根据用户之前的等级(previous_level)、真实持仓/交易/对话以及刚看完的漫画内容，决定本课等级。"
         "一般与之前相同或升一级；只有用户明显已掌握才升级，绝不跳级；第一次学习时按用户实际水平从 Lv.1 或 Lv.2 开始。\n"
-        "2. 教材必须紧扣漫画里老师指出的问题，引用用户真实股票代码和数字。用「第一步、第二步……」组织 4～5 个步骤（总长 400～750 字），不要承诺收益。\n"
-        "3. 根据你写的本课教材与漫画内容，编写 5 道单选题(questions)，每题有 A/B/C/D 四个选项、唯一正确答案 answer 和简明解析 explain。\n"
-        "4. 根据用户当前持仓(positions)与资金，从 candidate_symbols_for_recommendations 里推荐 3 只目前未持有的美股(recommendations)，给出中文名、所属行业和针对当前持仓的具体补强理由；另附一句 portfolio_summary 诊断。\n"
+        "2. 用 4～5 页漫画课本分镜(pages)一步一步教用户，标题依次用「第一步：…」「第二步：…」开头，紧扣漫画问题与用户真实股票数字，不要承诺收益。\n"
+        "   每页含：title(标题)、dialogue(课堂角色口语讲解，18~45字)、caption(一步步实操教学与真实持仓举例，35~85字)、key_point(一句本页重点)、visual_prompt(简短英文新海诚大学课堂画面描述)。\n"
+        "3. 根据本课教学内容编写 5 道单选题(questions)，每题 A/B/C/D 四选一、answer 和 explain。\n"
+        "4. 根据用户当前持仓(positions)与资金，从 candidate_symbols_for_recommendations 推荐 3 只未持有的美股(recommendations)，给出中文名、所属行业和针对当前持仓的补强理由；另附一句 portfolio_summary 诊断。\n"
         "严格输出纯 JSON（不要 Markdown 代码块）："
-        '{"level":1,"title":"本课标题","markdown":"完整Markdown教材",'
+        '{"level":1,"title":"本课标题",'
+        '"pages":[{"title":"第一步：看懂持仓与风险","dialogue":"台词","caption":"教学讲解","key_point":"本页重点","visual_prompt":"short English Makoto Shinkai classroom scene"}],'
         '"questions":[{"stem":"题干","choices":[{"key":"A","text":"..."},{"key":"B","text":"..."},{"key":"C","text":"..."},{"key":"D","text":"..."}],"answer":"B","explain":"解析"}],'
         '"portfolio_summary":"一句诊断当前持仓结构的话",'
         '"recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"针对当前持仓的推荐理由"}]}'
@@ -561,7 +1001,7 @@ def _llm_lesson(
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
                 "temperature": 0.55,
-                "max_tokens": 3200,
+                "max_tokens": 3400,
             },
             timeout=55,
         )
@@ -574,21 +1014,24 @@ def _llm_lesson(
         if not m:
             return None
         data = json.loads(m.group(0))
-        md = str(data.get("markdown") or "").strip()
-        if len(md) < 80:
-            return None
         lv = int(data.get("level") or level_hint)
         if prev_level is not None:
             lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
         lv = max(1, min(5, lv))
         title = str(data.get("title") or "").strip() or LEVELS[lv - 1]["topic"]
+        pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
+        raw_md = str(data.get("markdown") or "").strip()
+        if len(raw_md) >= 80 and "第一步" in raw_md:
+            md = raw_md
+        else:
+            md = _pages_to_markdown(title, str(comic.get("title") or ""), pages)
         quiz_list = _normalize_quiz(data.get("questions"), lv, comic, story)
         summary, recs = _normalize_recommendations(
             data.get("recommendations"),
             positions,
             raw_summary=str(data.get("portfolio_summary") or ""),
         )
-        return lv, title, md, quiz_list, summary, recs
+        return lv, title, md, pages, quiz_list, summary, recs
     except Exception as exc:  # noqa: BLE001
         log.warning("AI lesson generation failed: %s", exc)
         return None
@@ -650,7 +1093,9 @@ def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str
 
 
 def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], story: dict[str, Any]) -> dict[str, Any]:
-    """Generate + persist a new personalised lesson, its 5-question quiz, and 3 stock recommendations."""
+    """Generate + persist a new personalised manga textbook lesson, its 5-question quiz, and 3 stock recommendations."""
+    from .comic_avatar import generate_classroom_comic_page
+
     prev = get_latest_lesson(db, username)
     prev_level = prev["level"] if prev else None
     hint = prev_level if prev_level is not None else _next_level(None, story)
@@ -658,14 +1103,26 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
 
     res = _llm_lesson(hint, prev_level, comic, story)
     if res:
-        level, title, md, quiz_list, summary, recs = res
+        level, title, md, pages, quiz_list, summary, recs = res
     else:
         level = hint
         title, md = _fallback_lesson(level, comic, story)
+        pages = _fallback_lesson_pages(level, comic, story)
         quiz_list = _fallback_quiz(level, comic, story)
         summary, recs = _fallback_recommendations(positions)
 
-    lesson_id = _save_lesson(db, username, level, title, md, str(comic.get("title") or ""), quiz_list)
+    # Render page 1 illustration immediately so the manga textbook opens visually without waiting
+    if pages and not pages[0].get("image_url"):
+        try:
+            p1 = generate_classroom_comic_page(pages[0].get("visual_prompt") or pages[0].get("caption") or "", page_num=1)
+            if p1 and p1.get("image_url"):
+                pages[0]["image_url"] = p1["image_url"]
+                pages[0]["source"] = p1.get("source") or "live-ai"
+                persist_avatar_token(db, pages[0]["image_url"])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Lesson page 1 illustration render failed: %s", exc)
+
+    lesson_id = _save_lesson(db, username, level, title, md, str(comic.get("title") or ""), quiz_list, pages)
     save_recommendations(
         db,
         username,
@@ -699,11 +1156,11 @@ def schedule_lesson_generation(db: Any, username: str, comic: dict[str, Any], st
     threading.Thread(target=_run, daemon=True).start()
 
 
-def submit_ai_lesson_quiz(db: Any, username: str, answers: dict[str, Any]) -> dict[str, Any]:
-    """Grade answers against the user's latest AI lesson quiz and persist the attempt."""
+def submit_ai_lesson_quiz(db: Any, username: str, answers: dict[str, Any], lesson_id: int | None = None) -> dict[str, Any]:
+    """Grade answers against the user's AI lesson quiz (defaults to latest lesson) and persist the attempt."""
     if not isinstance(answers, dict):
         raise ValueError("answers 必須係物件 {qId: 'A'|...}")
-    raw = _get_raw_quiz(db, username)
+    raw = _get_raw_quiz(db, username, lesson_id=lesson_id)
     if not raw:
         raise ValueError("請先生成專屬教材後再作答")
     lesson_id, quiz_list, _prev = raw
