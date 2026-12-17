@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from .auth import AuthError, AuthService, GoogleOAuth, RateLimited
 from .auth import OAUTH_STATE_TTL
 from .engine import Engine, TradingError
-from .market_session import market_session_info
+from .market_session import allow_market_orders, market_session_info
 from .quotes import RANGES, UnknownSymbol, make_feed
 from .symbols import SymbolError, currency_of, lot_size, market_of, normalize
 from .universe import suggest_symbols
@@ -34,11 +34,15 @@ from .ai_agent import (
 from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
 from .ai_lessons import (
     LEVELS as LESSON_LEVELS,
+    claim_ai_recommendation_boost,
     ensure_lesson_schema,
     generate_lesson_from_comic,
+    get_hydrated_recommendations,
     get_latest_lesson,
     is_generating as lesson_is_generating,
+    refresh_user_recommendations,
     schedule_lesson_generation,
+    submit_ai_lesson_quiz,
 )
 from .cloud_store import (
     clear_user_chat_history,
@@ -652,22 +656,90 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             comic["lesson_generating"] = True
         return comic
 
+    class AiQuizSubmitIn(BaseModel):
+        answers: dict
+
+    class QuickBuyIn(BaseModel):
+        symbol: str
+        qty: int = 1
+
     @app.get("/api/me/ai-lesson")
     def my_ai_lesson(user=Depends(current_user)):
-        """Latest AI-personalised lesson (replaces the static lesson once a comic has been generated)."""
+        """Latest AI-personalised lesson + 5-question quiz + portfolio-based 3-pick-1 stock recommendations."""
         return {
             "lesson": get_latest_lesson(engine.db, user["username"]),
             "generating": lesson_is_generating(user["username"]),
             "levels": LESSON_LEVELS,
+            "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
         }
 
     @app.post("/api/me/ai-lesson/generate")
     def regenerate_ai_lesson(user=Depends(current_user)):
-        """Generate a lesson right now from the latest story context (without a new comic)."""
+        """Generate a lesson + quiz + 3 stock recommendations right now from the latest story context."""
         story = guard(build_user_story_context, engine, user["username"], 15)
         lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story)
         schedule_gcs_sync(db_path)
-        return {"lesson": lesson, "generating": False, "levels": LESSON_LEVELS}
+        return {
+            "lesson": lesson,
+            "generating": False,
+            "levels": LESSON_LEVELS,
+            "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
+        }
+
+    @app.post("/api/me/ai-lesson/quiz/submit")
+    def submit_my_ai_quiz(body: AiQuizSubmitIn, user=Depends(current_user)):
+        """Grade and persist the user's AI lesson 5-question quiz attempt."""
+        try:
+            attempt = submit_ai_lesson_quiz(engine.db, user["username"], body.answers or {})
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        schedule_gcs_sync(db_path)
+        return {
+            **attempt,
+            "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
+        }
+
+    @app.post("/api/me/ai-lesson/recommend")
+    def refresh_ai_recommendations(user=Depends(current_user)):
+        """Re-analyze user's current holdings and generate 3 fresh unheld stock recommendations."""
+        recs = guard(refresh_user_recommendations, engine, user["username"])
+        schedule_gcs_sync(db_path)
+        return {"ok": True, "recommendations": recs}
+
+    @app.post("/api/me/ai-lesson/quick-buy")
+    def quick_buy_recommended_stock(body: QuickBuyIn, user=Depends(current_user)):
+        """One-click buy for one of the recommended stocks (MARKET during RTH, LIMIT outside RTH)."""
+        sym = guard(normalize, body.symbol)
+        qty = max(1, int(body.qty or 1))
+        live_sess = engine.session_fn()
+        if allow_market_orders(live_sess):
+            order_res = guard(
+                engine.place_order,
+                user["username"], sym, "BUY", "MARKET", qty, None,
+                reason="AI 持倉推薦選股（3選1）",
+            )
+        else:
+            q = guard(engine._quote, sym)
+            limit_px = round(float(q.price) * 1.005, 2)
+            order_res = guard(
+                engine.place_order,
+                user["username"], sym, "BUY", "LIMIT", qty, limit_px,
+                reason="AI 持倉推薦選股（3選1）",
+            )
+        mirror_trade_to_firestore(user["username"], order_res)
+        schedule_gcs_sync(db_path)
+        return {
+            "ok": True,
+            "order": order_res,
+            "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
+        }
+
+    @app.post("/api/me/ai-lesson/boost")
+    def apply_ai_recommendation_boost(user=Depends(current_user)):
+        """Credit 1% equity USD bonus after passing quiz + buying 1 of 3 recommended stocks, then refresh picks."""
+        res = guard(claim_ai_recommendation_boost, engine, user["username"])
+        schedule_gcs_sync(db_path)
+        return res
 
     @app.post("/api/ai/comic-page")
     def ai_comic_page(body: ComicPageIn, user=Depends(current_user)):

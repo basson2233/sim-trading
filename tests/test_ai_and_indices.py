@@ -345,3 +345,95 @@ def test_ai_lesson_generated_after_comic_and_replaces_previous(feed):
     r = c.post("/api/me/ai-lesson/generate").json()
     assert r["lesson"]["id"] != lesson["id"]
     assert r["lesson"]["level"] <= first_level + 1
+
+
+def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatch):
+    """Verify AI lesson 5-Q quiz strips answers on GET, grades server-side,
+    recommends 3 unheld stocks, supports 1-click buy (RTH & CLOSED), unlocks 1% boost,
+    and refreshes 3 new picks excluding newly bought stock."""
+    from app.ai_lessons import _get_raw_quiz
+
+    c = _authed_client(feed)
+    # Buy AAPL first so AAPL is already held and should NOT be in the 3 recommendations
+    assert c.post("/api/me/orders", json={"symbol": "AAPL", "side": "BUY", "type": "MARKET", "qty": 2}).status_code == 200
+
+    gen = c.post("/api/me/ai-lesson/generate").json()
+    lesson = gen["lesson"]
+    recs = gen["recommendations"]
+
+    # 1. Public quiz has 5 questions and strips answer/explain
+    quiz = lesson["quiz"]
+    assert quiz["total"] == 5 and quiz["passScore"] == 4
+    assert len(quiz["questions"]) == 5
+    for q in quiz["questions"]:
+        assert "answer" not in q and "explain" not in q
+        assert len(q["choices"]) == 4
+
+    # 2. 3 stock recommendations do not include held AAPL
+    rec_syms = [it["symbol"] for it in recs["items"]]
+    assert len(rec_syms) == 3 and "AAPL" not in rec_syms
+    assert recs["completed_buy"] is False and recs["can_boost"] is False
+
+    # 3. Grade quiz using exact stored answer keys
+    raw_info = _get_raw_quiz(c.app.state.engine.db, c.get("/api/me/portfolio").json()["username"])
+    assert raw_info is not None
+    _, raw_qs, _ = raw_info
+    correct_answers = {q["id"]: q["answer"] for q in raw_qs}
+
+    # Failing submit first (all wrong)
+    wrong_answers = {q["id"]: ("A" if q["answer"] != "A" else "B") for q in raw_qs}
+    bad_sub = c.post("/api/me/ai-lesson/quiz/submit", json={"answers": wrong_answers}).json()
+    assert bad_sub["score"] == 0 and bad_sub["passed"] is False
+
+    # Passing submit
+    good_sub = c.post("/api/me/ai-lesson/quiz/submit", json={"answers": correct_answers}).json()
+    assert good_sub["score"] == 5 and good_sub["passed"] is True
+    assert good_sub["recommendations"]["quiz_passed"] is True
+    assert good_sub["recommendations"]["can_boost"] is False  # still needs 1 of 3 buy
+
+    # Cannot boost before buying 1 of 3
+    assert c.post("/api/me/ai-lesson/boost").status_code == 400
+
+    # 4. Quick-buy first recommended stock during RTH
+    pick1 = rec_syms[0]
+    qb = c.post("/api/me/ai-lesson/quick-buy", json={"symbol": pick1, "qty": 1})
+    assert qb.status_code == 200
+    qb_data = qb.json()
+    assert qb_data["order"]["status"] == "FILLED"
+    assert qb_data["recommendations"]["completed_buy"] is True
+    assert pick1 in qb_data["recommendations"]["bought_symbols"]
+    assert qb_data["recommendations"]["can_boost"] is True
+
+    # 5. Claim 1% boost -> cash increases by 1% equity, double-claim fails, and 3 new recs exclude pick1 & AAPL
+    pf_before = c.get("/api/me/portfolio").json()
+    cash_before = next(a["cash"] for a in pf_before["accounts"] if a["currency"] == "USD")
+    equity = pf_before["total"]["equity"]
+
+    b_res = c.post("/api/me/ai-lesson/boost")
+    assert b_res.status_code == 200
+    b_body = b_res.json()
+    assert b_body["credited"] is True
+    assert b_body["amount"] == round(equity * 0.01, 2)
+
+    pf_after = c.get("/api/me/portfolio").json()
+    cash_after = next(a["cash"] for a in pf_after["accounts"] if a["currency"] == "USD")
+    assert abs(cash_after - cash_before - b_body["amount"]) < 0.02
+
+    # Cannot double-claim same level
+    assert c.post("/api/me/ai-lesson/boost").status_code == 400
+
+    # Next-round 3 picks exclude AAPL and pick1
+    next_syms = [it["symbol"] for it in b_body["recommendations"]["items"]]
+    assert len(next_syms) == 3
+    assert "AAPL" not in next_syms and pick1 not in next_syms
+
+    # 6. Quick-buy during CLOSED session queues a LIMIT order and still satisfies completed_buy
+    monkeypatch.setenv("SIM_FORCE_SESSION", "CLOSED")
+    feed.session = "CLOSED"
+    pick2 = next_syms[0]
+    qb_closed = c.post("/api/me/ai-lesson/quick-buy", json={"symbol": pick2, "qty": 1})
+    assert qb_closed.status_code == 200
+    qc = qb_closed.json()
+    assert qc["order"]["type"] == "LIMIT" and qc["order"]["status"] == "PENDING"
+    assert qc["recommendations"]["completed_buy"] is True
+    assert pick2 in qc["recommendations"]["bought_symbols"]

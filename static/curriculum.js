@@ -12,6 +12,9 @@ const CURRICULUM = {
   lessonMd: null,
   bank: null,        // public bank (stem+options) when API unavailable
   mc: null,          // active draw / API public shape
+  aiLesson: null,    // AI personalised lesson + quiz from /api/me/ai-lesson
+  aiRecs: null,      // portfolio-based 3-pick-1 stock recommendations
+  aiQuizRetry: false,
   pane: "lesson",
   lastSubmit: null,
   fromApi: false,
@@ -235,6 +238,15 @@ async function fetchCurriculum() {
 }
 
 function renderUniverseChips(matched) {
+  const aiRecs = CURRICULUM.aiRecs;
+  if (aiRecs && Array.isArray(aiRecs.items) && aiRecs.items.length) {
+    $("#learnUniverseChips").innerHTML = aiRecs.items.map((it) => {
+      const sym = it.symbol;
+      const bought = !!it.bought;
+      return `<span class="chip ${bought ? "held" : "in-pool"}" data-learn-sym="${esc(sym)}" title="${esc(it.name || sym)} · ${bought ? "已買入" : "點擊去交易"}">${esc(sym)}${bought ? " ✓" : ""}</span>`;
+    }).join("");
+    return;
+  }
   const uni = (CURRICULUM.mc && CURRICULUM.mc.universe) || [];
   const held = new Set(
     (matched && matched.length)
@@ -244,7 +256,7 @@ function renderUniverseChips(matched) {
   $("#learnUniverseChips").innerHTML = uni.map((s) => {
     const on = held.has(String(s).toUpperCase());
     return `<span class="chip ${on ? "held" : "in-pool"}" data-learn-sym="${esc(s)}" title="${on ? "你持有中" : "撳去交易"}">${esc(s)}${on ? " ✓" : ""}</span>`;
-  }).join("") || `<span class="muted">未有標的池</span>`;
+  }).join("") || `<span class="muted">未有推薦標的</span>`;
 }
 
 function showLearnPane(name) {
@@ -271,15 +283,20 @@ async function fetchAiLesson() {
 
 let aiLessonPollTimer = null;
 async function renderLesson() {
+  const wasGenerating = !!CURRICULUM._wasGenerating;
   $("#learnTitle").textContent = CURRICULUM.displayTitle;
   const data = await fetchAiLesson();
   const ai = data && data.lesson;
   const levels = (data && data.levels) || [];
   const generating = !!(data && data.generating);
+  CURRICULUM.aiLesson = ai || null;
+  if (data && data.recommendations) CURRICULUM.aiRecs = data.recommendations;
+  CURRICULUM._wasGenerating = generating;
+
   const genNote = generating
-    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新教材…</div>`
+    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新教材、配套小測與持倉推薦…</div>`
     : "";
-  const actions = `<div class="lv-actions"><button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成教材" : "生成我的專屬教材"}</button><span class="muted">每次生成「📖 投資漫畫」後，教材會自動更新</span></div>`;
+  const actions = `<div class="lv-actions"><button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成教材" : "生成我的專屬教材"}</button><span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span></div>`;
   if (ai) {
     CURRICULUM.displayTitle = "AI 專屬教材";
     $("#learnTitle").textContent = CURRICULUM.displayTitle;
@@ -289,7 +306,7 @@ async function renderLesson() {
   } else {
     $("#learnWeekBadge").textContent = (CURRICULUM.mc && CURRICULUM.mc.title) || "基本面選股入門";
     const intro = levels.length
-      ? `<div class="lv-note">生成一次「📖 投資漫畫」後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 一步一步生成專屬教材，取代下面的通用課文。</div>`
+      ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 生成專屬教材、配套小測與 3 隻推薦選股。</div>`
       : "";
     $("#learnLesson").innerHTML = (levels.length ? renderLevelBar(null, levels) : "") + genNote + intro + (levels.length ? actions : "") + mdToHtml(CURRICULUM.lessonMd);
   }
@@ -297,14 +314,30 @@ async function renderLesson() {
   if (btn) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      btn.textContent = "⏳ 生成中（約 20 秒）…";
-      try { await api("/api/me/ai-lesson/generate", {method: "POST"}); } catch (e) { toast(e.message); }
+      btn.textContent = "⏳ 生成教材與小測中（約 20 秒）…";
+      CURRICULUM.aiQuizRetry = false;
+      try {
+        const res = await api("/api/me/ai-lesson/generate", {method: "POST"});
+        if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
+        if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+      } catch (e) { toast(e.message); }
       await renderLesson();
+      renderMcForm();
+      updateSideSummary();
+      if (CURRICULUM.pane === "status") renderCompliancePanel();
     });
   }
   clearTimeout(aiLessonPollTimer);
-  if (generating) aiLessonPollTimer = setTimeout(() => { renderLesson(); }, 5000);
+  if (generating) {
+    aiLessonPollTimer = setTimeout(() => { renderLesson(); }, 5000);
+  } else if (wasGenerating) {
+    CURRICULUM.aiQuizRetry = false;
+    renderMcForm();
+    updateSideSummary();
+    if (CURRICULUM.pane === "status") renderCompliancePanel();
+  }
   renderUniverseChips();
+  updateSideSummary();
 }
 
 function currentAttemptView() {
@@ -318,12 +351,83 @@ function currentAttemptView() {
   return null;
 }
 
+function renderAiMcForm() {
+  const ai = CURRICULUM.aiLesson;
+  const quiz = ai.quiz;
+  const prev = CURRICULUM.aiQuizRetry ? null : quiz.attempt;
+  const hasDetails = !!(prev && Array.isArray(prev.details) && prev.details.length);
+  const locked = hasDetails;
+  const passScore = quiz.passScore || 4;
+  const total = quiz.total || (quiz.questions || []).length || 5;
+
+  let html = `<div class="lv-note" style="margin-bottom:10px">🤖 <b>根據「${esc(ai.title)}」（Lv.${ai.level}）生成的專屬小測</b> · 共 ${total} 題，答對 ≥${passScore} 題即及格</div>`;
+
+  if (prev && prev.score != null) {
+    const pass = !!prev.passed;
+    html += `<div class="mc-result ${pass ? "pass" : "fail"}">
+      <b>${pass ? "及格" : "未及格"}</b>　得分 ${prev.score} / ${prev.total || total}（及格線 ≥${passScore}）
+      <div class="muted" style="margin-top:4px">已根據當前 AI 教材交由伺服器批改</div>
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn ghost small" id="aiMcRetryBtn">再答一次</button>
+        ${pass ? `<button type="button" class="btn primary small" id="aiMcGoRecBtn">👉 前往「推薦／加成」挑選 1 隻推薦股買入</button>` : ""}
+      </div>
+    </div>`;
+  }
+
+  html += `<form id="mcForm">`;
+  (quiz.questions || []).forEach((q, idx) => {
+    const detail = hasDetails ? (prev.details.find((d) => d.id === q.id) || {}) : null;
+    const picked = prev && prev.answers ? prev.answers[q.id] : null;
+    let qCls = "mc-q";
+    if (detail) qCls += detail.correct ? " correct" : " wrong";
+    html += `<div class="${qCls}" data-qid="${esc(q.id)}"><h4>${idx + 1}. ${esc(q.stem)}</h4>`;
+    (q.choices || []).forEach((c) => {
+      const checked = picked === c.key ? "checked" : "";
+      const dis = locked ? "disabled" : "";
+      html += `<label class="mc-choice"><input type="radio" name="${esc(q.id)}" value="${esc(c.key)}" ${checked} ${dis}>
+        <span><b>${esc(c.key)}.</b> ${esc(c.text)}</span></label>`;
+    });
+    if (detail && (detail.answer || detail.explain)) {
+      html += `<div class="mc-explain"><b>正確：${esc(detail.answer || "")}</b>　${esc(detail.explain || "")}</div>`;
+    }
+    html += `</div>`;
+  });
+
+  if (!locked) {
+    html += `<button class="btn primary" type="submit">提交本課小測</button>
+      <p class="muted small-text" style="margin-top:8px">題目緊扣當前 AI 專屬教材；及格後可結合「推薦／加成」買入推薦股領取 1% 收益加成。</p>`;
+  }
+  html += `</form>`;
+  $("#learnMc").innerHTML = html;
+
+  const form = $("#mcForm");
+  if (form && !locked) {
+    form.addEventListener("submit", onMcSubmit);
+  }
+  const retry = $("#aiMcRetryBtn");
+  if (retry) {
+    retry.onclick = () => {
+      CURRICULUM.aiQuizRetry = true;
+      renderMcForm();
+    };
+  }
+  const goRec = $("#aiMcGoRecBtn");
+  if (goRec) {
+    goRec.onclick = () => showLearnPane("status");
+  }
+}
+
 function renderMcForm() {
+  if (CURRICULUM.aiLesson && CURRICULUM.aiLesson.quiz && Array.isArray(CURRICULUM.aiLesson.quiz.questions) && CURRICULUM.aiLesson.quiz.questions.length) {
+    renderAiMcForm();
+    return;
+  }
   const mc = CURRICULUM.mc;
+  if (!mc) return;
   const prev = currentAttemptView();
   const hasDetails = !!(prev && prev.details && prev.details.length);
   const locked = hasDetails;
-  let html = "";
+  let html = `<div class="lv-note" style="margin-bottom:8px">提示：在「課文」分頁生成 AI 專屬教材或漫畫後，這裡的小測會自動改為緊扣你教材內容的專屬題目。</div>`;
 
   const drawN = mc.drawCount || mc.total || 7;
   const bankN = mc.bankSize;
@@ -402,6 +506,43 @@ function renderMcForm() {
 async function onMcSubmit(e) {
   e.preventDefault();
   const form = e.target;
+  if (CURRICULUM.aiLesson && CURRICULUM.aiLesson.quiz) {
+    const quiz = CURRICULUM.aiLesson.quiz;
+    const answers = {};
+    let missing = 0;
+    (quiz.questions || []).forEach((q) => {
+      const el = form.querySelector(`input[name="${q.id}"]:checked`);
+      if (!el) missing++;
+      else answers[q.id] = el.value;
+    });
+    if (missing) { toast(`仲有 ${missing} 題未答`); return; }
+    try {
+      const res = await api("/api/me/ai-lesson/quiz/submit", {
+        method: "POST",
+        body: { answers },
+      });
+      CURRICULUM.aiQuizRetry = false;
+      CURRICULUM.aiLesson.quiz.attempt = {
+        lesson_id: res.lesson_id,
+        score: res.score,
+        total: res.total,
+        passScore: res.passScore,
+        passed: res.passed,
+        answers: res.answers,
+        details: res.details,
+        submittedAtIso: res.submittedAtIso,
+      };
+      if (res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+      toast(res.passed ? `及格！${res.score}/${res.total}` : `未及格：${res.score}/${res.total}`);
+      renderMcForm();
+      updateSideSummary();
+      renderUniverseChips();
+    } catch (err) {
+      toast(err.message || "提交小測失敗");
+    }
+    return;
+  }
+
   const mc = CURRICULUM.mc;
   const answers = {};
   let missing = 0;
@@ -479,76 +620,149 @@ function clientCompliance() {
 
 async function renderCompliancePanel() {
   const box = $("#learnStatus");
-  const mc = CURRICULUM.mc;
-  box.innerHTML = `<p class="muted">載入合規狀態…</p>`;
+  box.innerHTML = `<p class="muted">載入 AI 持倉推薦中…</p>`;
 
-  let comp = await fetchCompliance();
-  const apiMissing = !comp;
-  if (!comp) comp = clientCompliance();
+  const data = await fetchAiLesson();
+  if (data && data.lesson) CURRICULUM.aiLesson = data.lesson;
+  if (data && data.recommendations) CURRICULUM.aiRecs = data.recommendations;
+  const recs = CURRICULUM.aiRecs;
 
-  const attempt = currentAttemptView();
-  const mcPass = comp.mcPassed != null ? !!comp.mcPassed : !!(attempt && attempt.passed);
-  const mcScore = comp.mcScore != null ? comp.mcScore : (attempt && attempt.score);
-  const heldOk = !!comp.ok && (comp.matchedTickers || []).length > 0;
-  const days = comp.heldDays;
-  const need = comp.holdDaysRequired || 7;
-  const daysOk = days != null && days >= need;
-  const daysLabel = days == null
-    ? `<span class="comp-wait">後端未提供持倉天數</span>`
-    : `<span class="${daysOk ? "comp-ok" : "comp-no"}">${Number(days).toFixed(1)} / ${need} 日</span>`;
+  if (!recs || !Array.isArray(recs.items)) {
+    box.innerHTML = `<div class="panel" style="margin:0;background:#0b0f14"><p class="msg err">無法載入 AI 持倉推薦，請先確認登入狀態。</p></div>`;
+    return;
+  }
 
-  const canBoost = !!comp.canBoost;
-  const boosted = !!comp.boosted;
-  const matched = (comp.matchedTickers || []).join(", ") || "—";
+  const items = recs.items || [];
+  const quizOk = !!recs.quiz_passed;
+  const buyOk = !!recs.completed_buy;
+  const canBoost = !!recs.can_boost;
+  const claimed = !!recs.boost_claimed;
+  const boughtList = (recs.bought_symbols || []).join(" · ");
+
+  const cardsHtml = items.map((it) => {
+    const sym = it.symbol;
+    const priceTxt = it.price != null ? `USD ${Number(it.price).toFixed(2)}` : "報價載入中";
+    const statusBadge = it.bought_status === "FILLED"
+      ? `<span class="comp-ok">✅ 已買入成交</span>`
+      : (it.bought_status === "PENDING"
+        ? `<span class="comp-ok">✅ 已掛買單排隊</span>`
+        : `<span class="muted">待選購</span>`);
+    return `
+      <div class="rec-card ${it.bought ? "bought" : ""}" data-rec-sym="${esc(sym)}">
+        <div class="rec-card-head">
+          <div><b>${esc(sym)}</b> <span class="muted">${esc(it.name || sym)}</span></div>
+          <span class="rec-sector">${esc(it.sector || "美股精選")}</span>
+        </div>
+        <div class="rec-price"><span>參考價：<b>${esc(priceTxt)}</b></span>${statusBadge}</div>
+        <p class="rec-reason">${esc(it.reason || "")}</p>
+        <div class="rec-buy-row">
+          <input type="number" class="rec-qty-input" min="1" step="1" value="1" aria-label="${esc(sym)} 買入股數">
+          <button type="button" class="btn primary small rec-quick-buy" data-buy-sym="${esc(sym)}">⚡ 一鍵買入</button>
+          <button type="button" class="btn ghost small" data-learn-sym="${esc(sym)}">📈 去交易頁</button>
+        </div>
+      </div>`;
+  }).join("");
 
   box.innerHTML = `
     <div class="panel" style="margin:0;background:#0b0f14">
-      <h3 style="margin-top:0">合規檢查（P1–P3）</h3>
-      ${apiMissing ? `<p class="muted small-text">後端合規 API 未回應；顯示持倉 ∩ 標的池粗略狀態。</p>` : ""}
-      <div class="comp-row"><span>標的池</span><span>${esc((mc.universe || comp.universe || []).join(" · "))}</span></div>
-      <div class="comp-row"><span>P3 小測及格（≥${mc.passScore || 5}/${mc.total || 7}）</span>
-        <span class="${mcPass ? "comp-ok" : "comp-no"}">${mcPass ? `已及格${mcScore != null ? `（${mcScore}）` : ""}` : (mcScore != null ? `未及格（${mcScore}）` : "未提交")}</span></div>
-      <div class="comp-row"><span>P1 持倉 ∩ 池</span>
-        <span class="${heldOk ? "comp-ok" : "comp-no"}">${heldOk ? `有：${esc(matched)}` : "未持有池內股票"}</span></div>
-      <div class="comp-row"><span>P2 已持天數</span>${daysLabel}</div>
-      <div class="comp-row"><span>加成狀態</span>
-        <span class="${boosted ? "comp-ok" : "comp-wait"}">${boosted ? "已領取" : (canBoost ? "可以領取" : "未達標")}</span></div>
-      <div style="margin-top:14px">
-        <button type="button" class="btn primary" id="boostBtn">使用 1% 收益加成</button>
-        <p class="muted small-text" id="boostHint" style="margin-top:8px"></p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <h3 style="margin:0">🎯 AI 持倉分析與推薦選股（3 選 1）</h3>
+        <button type="button" class="btn ghost small" id="recRefreshBtn">🔄 重新分析持倉推薦 3 股</button>
+      </div>
+      <div class="lv-note" style="margin-bottom:10px">${esc(recs.portfolio_summary || "AI 已根據你目前的持倉結構挑選出 3 隻互補美股。")}</div>
+
+      <div class="comp-row">
+        <span>1. 本課小測（${recs.quiz_score != null ? `${recs.quiz_score}/${recs.quiz_total}` : "未提交"}）</span>
+        <span class="${quizOk ? "comp-ok" : "comp-no"}">${quizOk ? "✅ 已及格" : `未及格 <button type="button" class="btn ghost small" id="recGoQuizBtn" style="margin-left:6px">去作答小測</button>`}</span>
+      </div>
+      <div class="comp-row">
+        <span>2. 推薦股實戰買入（3 隻內買入 ≥ 1 隻）</span>
+        <span class="${buyOk ? "comp-ok" : "comp-no"}">${buyOk ? `✅ 已完成：${esc(boughtList)}` : "⏳ 請從下方 3 隻推薦股買入至少 1 隻"}</span>
+      </div>
+
+      <div class="rec-cards-grid">${cardsHtml}</div>
+
+      <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        ${claimed
+          ? `<button type="button" class="btn primary" id="recNextRoundBtn">➡️ 本級已領取 1% 加成！根據最新持倉生成下一組 3 隻推薦股</button>`
+          : `<button type="button" class="btn primary" id="boostBtn" ${canBoost ? "" : "disabled"}>🎁 領取 Lv.${esc(String(recs.boost_level || 0))} 1% 收益加成並更新下一組推薦</button>`
+        }
+        <p class="muted small-text" id="boostHint" style="margin:0"></p>
       </div>
     </div>`;
 
   const hint = $("#boostHint");
-  const btn = $("#boostBtn");
-  if (boosted) {
-    btn.disabled = true;
-    hint.textContent = "已經用過加成。";
+  if (claimed) {
+    if (hint) hint.textContent = buyOk ? "太棒了！你已買入本輪推薦股，點擊左側按鈕可立即獲得最新 3 隻選股推薦。" : "本等級加成已領取，從上方推薦股買入 1 隻即可刷新下一輪推薦。";
+    const nextBtn = $("#recNextRoundBtn");
+    if (nextBtn) nextBtn.onclick = refreshAiRecommendationsUi;
   } else if (canBoost) {
-    btn.disabled = false;
-    hint.textContent = "達標：會按總權益 1% 一次過撥入 USD 現金。";
-    btn.onclick = applyBoost;
+    if (hint) hint.textContent = "已達標！領取總權益 1% USD 現金加成後，系統會根據你的新持倉推薦下一組 3 隻股票。";
+    const b = $("#boostBtn");
+    if (b) b.onclick = applyBoost;
   } else {
-    btn.disabled = true;
     const bits = [];
-    if (!mcPass) bits.push("先完成小測及格");
-    if (!heldOk) bits.push("買入並持有標的池內至少 1 隻");
-    if (days == null && !apiMissing) bits.push("等候持倉日數累積");
-    else if (days == null) bits.push("部署後端合規／加成 API");
-    else if (!daysOk) bits.push(`仲要持有約 ${(need - days).toFixed(1)} 日`);
-    hint.textContent = "加成未開放：" + bits.join("；") + "。";
+    if (!quizOk) bits.push("先完成本課小測及格");
+    if (!buyOk) bits.push("從上方 3 隻推薦股買入 1 隻");
+    if (hint) hint.textContent = "尚未達標：" + bits.join(" + ") + "。";
   }
 
-  updateSideSummary(comp, attempt);
-  renderUniverseChips(comp.matchedTickers);
+  const goQuiz = $("#recGoQuizBtn");
+  if (goQuiz) goQuiz.onclick = () => showLearnPane("mc");
+
+  const refBtn = $("#recRefreshBtn");
+  if (refBtn) refBtn.onclick = refreshAiRecommendationsUi;
+
+  $$(".rec-quick-buy", box).forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sym = btn.getAttribute("data-buy-sym");
+      const card = btn.closest(".rec-card");
+      const qtyInput = card ? card.querySelector(".rec-qty-input") : null;
+      const qty = Math.max(1, parseInt((qtyInput && qtyInput.value) || "1", 10) || 1);
+      btn.disabled = true;
+      btn.textContent = "⏳ 下單中…";
+      try {
+        const res = await api("/api/me/ai-lesson/quick-buy", {
+          method: "POST",
+          body: { symbol: sym, qty },
+        });
+        if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+        const st = res && res.order && res.order.status;
+        toast(st === "FILLED" ? `已買入 ${qty} 股 ${sym}！` : `已為 ${sym} 掛出限價買單（${qty} 股）！`);
+        if (typeof refreshAccount === "function") await refreshAccount();
+        await renderCompliancePanel();
+      } catch (err) {
+        toast(err.message || "下單失敗");
+        btn.disabled = false;
+        btn.textContent = "⚡ 一鍵買入";
+      }
+    });
+  });
+
+  updateSideSummary();
+  renderUniverseChips();
+}
+
+async function refreshAiRecommendationsUi() {
+  const btns = [$("#recRefreshBtn"), $("#recNextRoundBtn")].filter(Boolean);
+  btns.forEach((b) => { b.disabled = true; b.textContent = "🤖 AI 分析持倉中…"; });
+  try {
+    const res = await api("/api/me/ai-lesson/recommend", { method: "POST" });
+    if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+    toast("已根據最新持倉更新 3 隻推薦股票！");
+  } catch (e) {
+    toast(e.message || "更新推薦失敗");
+  }
+  await renderCompliancePanel();
 }
 
 async function applyBoost() {
   const btn = $("#boostBtn");
   if (btn) btn.disabled = true;
   try {
-    const res = await api("/api/boost/apply", { method: "POST" });
-    toast(`加成成功：+USD ${Number(res.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })}`);
+    const res = await api("/api/me/ai-lesson/boost", { method: "POST" });
+    if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+    toast(`加成成功：+USD ${Number(res.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })}，已為你生成下一組 3 隻推薦股！`);
     if (typeof refreshAccount === "function") await refreshAccount();
     await renderCompliancePanel();
   } catch (e) {
@@ -558,18 +772,27 @@ async function applyBoost() {
 }
 
 function updateSideSummary(comp, attempt) {
-  attempt = attempt || currentAttemptView();
   const el = $("#learnSideSummary");
   if (!el) return;
+  const recs = CURRICULUM.aiRecs;
+  if (recs) {
+    const quizOk = !!recs.quiz_passed;
+    const scoreTxt = recs.quiz_score != null ? ` ${recs.quiz_score}/${recs.quiz_total}` : "";
+    const bought = (recs.bought_symbols || []).join(", ") || "尚未買入";
+    el.innerHTML = `
+      <div><b>本課小測</b>：${quizOk ? `<span class="comp-ok">已及格${scoreTxt}</span>` : `<span class="comp-no">${recs.quiz_score != null ? `未及格${scoreTxt}` : "未提交"}</span>`}</div>
+      <div><b>推薦 3 選 1</b>：${recs.completed_buy ? `<span class="comp-ok">已買入 ${esc(bought)}</span>` : `<span class="comp-no">未買入</span>`}</div>
+      <div><b>本級加成</b>：${recs.boost_claimed ? `<span class="comp-ok">已領取</span>` : (recs.can_boost ? `<span class="comp-ok">可領取 1%！</span>` : `<span class="muted">未達標</span>`)}</div>
+      <div class="muted" style="margin-top:6px">任務 = 小測及格 + 從推薦 3 股買入 1 隻</div>`;
+    return;
+  }
+  attempt = attempt || currentAttemptView();
   const mcPass = comp && comp.mcPassed != null ? !!comp.mcPassed : !!(attempt && attempt.passed);
   const score = comp && comp.mcScore != null ? comp.mcScore : (attempt && attempt.score);
   const held = ((comp && comp.matchedTickers) || []).join(", ") || "無";
-  const days = comp && comp.heldDays != null ? `${Number(comp.heldDays).toFixed(1)} 日` : "—";
   el.innerHTML = `
     <div><b>小測</b>：${mcPass ? `<span class="comp-ok">及格${score != null ? ` ${score}` : ""}</span>` : `<span class="comp-no">${score != null ? "未及格" : "未提交"}</span>`}</div>
-    <div><b>池內持倉</b>：${esc(held)}</div>
-    <div><b>已持天數</b>：${esc(days)}</div>
-    <div class="muted" style="margin-top:6px">加成 = 小測及格 + 池內持股滿 7 日</div>`;
+    <div><b>推薦買入</b>：${esc(held)}</div>`;
 }
 
 async function loadLearnTab() {
@@ -585,8 +808,7 @@ async function loadLearnTab() {
     await renderLesson();
     renderMcForm();
     showLearnPane(CURRICULUM.pane || "lesson");
-    const comp = (await fetchCompliance()) || clientCompliance();
-    updateSideSummary(comp, currentAttemptView());
+    updateSideSummary();
     if (CURRICULUM.pane === "status") renderCompliancePanel();
   } catch (e) {
     $("#learnLesson").innerHTML = `<p class="msg err">載入失敗：${esc(e.message)}</p>`;

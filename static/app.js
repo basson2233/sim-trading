@@ -686,6 +686,9 @@ async function sendTradeAiMessage(text) {
     if (res.portfolio_updated) {
       refreshAccount();
       loadIndices();
+      if ($("#tab-learn") && !$("#tab-learn").classList.contains("hidden") && typeof loadLearnTab === "function") {
+        loadLearnTab();
+      }
     }
     if (res.avatar_url) {
       tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label, res.avatar_gender);

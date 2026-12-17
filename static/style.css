@@ -311,3 +311,15 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .lv-step.on{opacity:1;border-color:#3b82f6;background:rgba(59,130,246,.18);box-shadow:0 0 0 1px #3b82f6 inset}
 .lv-note{font-size:12px;color:var(--muted,#9aa4b2);margin:4px 0}
 .lv-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 12px;font-size:12px}
+
+/* AI 3-pick-1 stock recommendation cards */
+.rec-cards-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:14px}
+.rec-card{border:1px solid var(--line);border-radius:10px;padding:12px;background:#111722;display:flex;flex-direction:column;gap:8px;transition:border-color .15s}
+.rec-card.bought{border-color:#22c55e;background:rgba(34,197,94,.08)}
+.rec-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.rec-card-head b{font-size:16px;color:#fff}
+.rec-sector{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(59,130,246,.16);border:1px solid rgba(59,130,246,.4);color:#93c5fd;white-space:nowrap}
+.rec-price{display:flex;justify-content:space-between;align-items:center;font-size:12px}
+.rec-reason{margin:0;font-size:12px;line-height:1.5;color:#cbd5e1;flex:1}
+.rec-buy-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.rec-qty-input{width:54px;padding:5px 6px;border-radius:6px;border:1px solid var(--line);background:#0b0f14;color:#fff;font-size:12px;text-align:center}
