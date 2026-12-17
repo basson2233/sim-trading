@@ -320,3 +320,28 @@ def test_custom_and_random_character_avatar(feed):
     assert "戴眼镜的短发学姐" in _build_comic_prompt("", character="戴眼镜的短发学姐")
     assert _character_gender("温和的男导师") == "male"
     assert c.post("/api/ai/scene/generate", json={"scene_prompt": "x", "character": "短发学姐"}).json()["ok"] is True
+
+
+def test_ai_lesson_generated_after_comic_and_replaces_previous(feed):
+    import time
+    c = _authed_client(feed)
+    assert c.get("/api/me/ai-lesson").json()["lesson"] is None
+    levels = c.get("/api/me/ai-lesson").json()["levels"]
+    assert [l["level"] for l in levels] == [1, 2, 3, 4, 5]
+
+    strip = c.post("/api/ai/comic-strip", json={"gender": "female"}).json()
+    assert strip["ok"] is True and strip.get("lesson_generating") is True
+    lesson = None
+    for _ in range(50):
+        d = c.get("/api/me/ai-lesson").json()
+        if d["lesson"] and not d["generating"]:
+            lesson = d["lesson"]
+            break
+        time.sleep(0.1)
+    assert lesson and 1 <= lesson["level"] <= 5 and "第一步" in lesson["markdown"]
+    first_level = lesson["level"]
+
+    # Manual regenerate replaces previous lesson and never skips more than one level
+    r = c.post("/api/me/ai-lesson/generate").json()
+    assert r["lesson"]["id"] != lesson["id"]
+    assert r["lesson"]["level"] <= first_level + 1

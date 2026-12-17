@@ -256,10 +256,54 @@ function showLearnPane(name) {
   if (name === "status") renderCompliancePanel();
 }
 
-function renderLesson() {
+function renderLevelBar(ai, levels) {
+  const lv = ai ? ai.level : 0;
+  const steps = (levels || []).map((l) => {
+    const cls = l.level < lv ? "done" : (l.level === lv ? "on" : "");
+    return `<div class="lv-step ${cls}" title="${esc(l.topic)}"><b>Lv.${l.level}</b><span>${esc(l.name)}</span></div>`;
+  }).join("");
+  return `<div class="lv-bar">${steps}</div>`;
+}
+
+async function fetchAiLesson() {
+  try { return await api("/api/me/ai-lesson"); } catch { return null; }
+}
+
+let aiLessonPollTimer = null;
+async function renderLesson() {
   $("#learnTitle").textContent = CURRICULUM.displayTitle;
-  $("#learnWeekBadge").textContent = (CURRICULUM.mc && CURRICULUM.mc.title) || "基本面選股入門";
-  $("#learnLesson").innerHTML = mdToHtml(CURRICULUM.lessonMd);
+  const data = await fetchAiLesson();
+  const ai = data && data.lesson;
+  const levels = (data && data.levels) || [];
+  const generating = !!(data && data.generating);
+  const genNote = generating
+    ? `<div class="lv-note">⏳ AI 正在根據你剛看的漫畫生成新教材…</div>`
+    : "";
+  const actions = `<div class="lv-actions"><button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成教材" : "生成我的專屬教材"}</button><span class="muted">每次生成「📖 投資漫畫」後，教材會自動更新</span></div>`;
+  if (ai) {
+    CURRICULUM.displayTitle = "AI 專屬教材";
+    $("#learnTitle").textContent = CURRICULUM.displayTitle;
+    $("#learnWeekBadge").textContent = `Lv.${ai.level} ${ai.level_name}・${ai.level_topic}`;
+    const src = ai.comic_title ? `<div class="lv-note">📖 根據漫畫《${esc(ai.comic_title)}》生成</div>` : "";
+    $("#learnLesson").innerHTML = renderLevelBar(ai, levels) + genNote + src + actions + mdToHtml(ai.markdown);
+  } else {
+    $("#learnWeekBadge").textContent = (CURRICULUM.mc && CURRICULUM.mc.title) || "基本面選股入門";
+    const intro = levels.length
+      ? `<div class="lv-note">生成一次「📖 投資漫畫」後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 一步一步生成專屬教材，取代下面的通用課文。</div>`
+      : "";
+    $("#learnLesson").innerHTML = (levels.length ? renderLevelBar(null, levels) : "") + genNote + intro + (levels.length ? actions : "") + mdToHtml(CURRICULUM.lessonMd);
+  }
+  const btn = $("#aiLessonGenBtn");
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "⏳ 生成中（約 20 秒）…";
+      try { await api("/api/me/ai-lesson/generate", {method: "POST"}); } catch (e) { toast(e.message); }
+      await renderLesson();
+    });
+  }
+  clearTimeout(aiLessonPollTimer);
+  if (generating) aiLessonPollTimer = setTimeout(() => { renderLesson(); }, 5000);
   renderUniverseChips();
 }
 
@@ -538,7 +582,7 @@ async function loadLearnTab() {
       const local = loadLocalAttempt();
       if (local && local.details) CURRICULUM.lastSubmit = local;
     }
-    renderLesson();
+    await renderLesson();
     renderMcForm();
     showLearnPane(CURRICULUM.pane || "lesson");
     const comp = (await fetchCompliance()) || clientCompliance();

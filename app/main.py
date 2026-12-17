@@ -32,6 +32,14 @@ from .ai_agent import (
     synthesize_moss_tts,
 )
 from .comic_avatar import generate_classroom_comic_page, generate_comic_avatar, generate_comic_scene, get_cached_avatar
+from .ai_lessons import (
+    LEVELS as LESSON_LEVELS,
+    ensure_lesson_schema,
+    generate_lesson_from_comic,
+    get_latest_lesson,
+    is_generating as lesson_is_generating,
+    schedule_lesson_generation,
+)
 from .cloud_store import (
     clear_user_chat_history,
     delete_chat_messages,
@@ -102,6 +110,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     feed = feed or make_feed(os.environ.get("PRICE_SOURCE", "auto"))
     engine = Engine(db_path, feed)
     ensure_chat_schema(engine.db)
+    ensure_lesson_schema(engine.db)
     auth = AuthService(engine)
     removed = auth.migrate_legacy_users()
     if removed:
@@ -634,7 +643,31 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
         """Generate an AI-decided multi-page (3-8 pages) FinTech educational comic book from real trades & chats."""
         story = guard(build_user_story_context, engine, user["username"], 15)
-        return generate_educational_comic_strip(story, gender="female")
+        comic = generate_educational_comic_strip(story, gender="female")
+        if isinstance(comic, dict) and comic.get("ok"):
+            schedule_lesson_generation(
+                engine.db, user["username"], comic, story,
+                on_done=lambda: schedule_gcs_sync(db_path),
+            )
+            comic["lesson_generating"] = True
+        return comic
+
+    @app.get("/api/me/ai-lesson")
+    def my_ai_lesson(user=Depends(current_user)):
+        """Latest AI-personalised lesson (replaces the static lesson once a comic has been generated)."""
+        return {
+            "lesson": get_latest_lesson(engine.db, user["username"]),
+            "generating": lesson_is_generating(user["username"]),
+            "levels": LESSON_LEVELS,
+        }
+
+    @app.post("/api/me/ai-lesson/generate")
+    def regenerate_ai_lesson(user=Depends(current_user)):
+        """Generate a lesson right now from the latest story context (without a new comic)."""
+        story = guard(build_user_story_context, engine, user["username"], 15)
+        lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story)
+        schedule_gcs_sync(db_path)
+        return {"lesson": lesson, "generating": False, "levels": LESSON_LEVELS}
 
     @app.post("/api/ai/comic-page")
     def ai_comic_page(body: ComicPageIn, user=Depends(current_user)):
