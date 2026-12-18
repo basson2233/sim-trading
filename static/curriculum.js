@@ -482,10 +482,13 @@ function paintAiLessonView(ai, levels, generating) {
   $("#learnWeekBadge").textContent = `Lv.${ai.level} ${ai.level_name}・${ai.level_topic}`;
 
   const genNote = generating
-    ? `<div class="lv-note">⏳ AI 正在進行雙 Agent 協作思考：策劃真實生活劇情與長期投資 PPT…</div>`
+    ? `<div class="lv-note">⏳ AI 顧問正在決定教材內容與 3 題小測，再推導漫畫提示詞生成中…</div>`
     : "";
-  const dirNote = ai.director_note
-    ? `<div class="director-note">🧠 <b>教學策劃 Agent 構思</b>：${esc(ai.director_note)}</div>`
+  const dirNote = (ai.director_note || ai.comic_prompt)
+    ? `<div class="director-note">` +
+        (ai.director_note ? `<div>🧠 <b>AI 顧問教學決策</b>：${esc(ai.director_note)}</div>` : "") +
+        (ai.comic_prompt ? `<div style="margin-top:4px;color:#e9d5ff">🎨 <b>根據本課教材推導的漫畫提示詞</b>：${esc(ai.comic_prompt)}</div>` : "") +
+      `</div>`
     : "";
   const histBanner = lessonBook.isHistorical
     ? `<div class="hist-banner"><span>📜 正在回看往期漫畫教材（${esc(ai.title || "")}）</span><button type="button" class="btn ghost small" id="lessonBackLatestBtn">↩️ 返回最新一期教材</button></div>`
@@ -493,11 +496,10 @@ function paintAiLessonView(ai, levels, generating) {
   const src = ai.comic_title ? `<div class="lv-note">📖 根據漫畫《${esc(ai.comic_title)}》生成</div>` : "";
   const actions =
     `<div class="lv-actions">` +
-      `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成漫畫教材" : "生成我的專屬漫畫教材"}</button>` +
-      `<button type="button" class="btn ghost small" id="aiAdvisorReviewBtn">🧠 讓 AI 顧問看教材＆寫提示詞</button>` +
+      `<button type="button" class="btn primary small" id="aiAdvisorPlanBtn">🧠 讓 AI 顧問重新規劃教材（含 3 題小測＋漫畫提示詞）</button>` +
       `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
       `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
-      `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
+      `<span class="muted">由 AI 顧問決定教什麼、出 3 題小測，再按教材推導漫畫提示詞</span>` +
     `</div>` +
     renderGeneratorBriefBox();
 
@@ -605,14 +607,6 @@ function wireLessonActionButtons() {
   if (libBtn && typeof window.openAiLibraryModal === "function") {
     libBtn.addEventListener("click", () => window.openAiLibraryModal("lesson"));
   }
-  const revBtn = $("#aiAdvisorReviewBtn");
-  if (revBtn) {
-    revBtn.addEventListener("click", () => {
-      if (typeof window.openAdvisorForTextbook === "function") {
-        window.openAdvisorForTextbook("帮我看看我现在的教材内容和小测情况，给出改进建议，并帮我写一段更精彩的提示词交给负责生成教材的 AI！");
-      }
-    });
-  }
   const briefAskAgain = $("#briefAskAgainBtn");
   if (briefAskAgain) {
     briefAskAgain.addEventListener("click", () => {
@@ -691,12 +685,12 @@ function wireLessonActionButtons() {
       if (CURRICULUM.pane === "status") renderCompliancePanel();
     });
   }
-  const btn = $("#aiLessonGenBtn");
+  const btn = $("#aiAdvisorPlanBtn");
   if (btn) {
     btn.addEventListener("click", async () => {
       stopLessonVoice();
       btn.disabled = true;
-      btn.textContent = "🧠 策劃 Agent 構思劇情與 PPT → 編劇 Agent 生成中（約 25 秒）…";
+      btn.textContent = "🧠 AI 顧問思考教什麼＋出 3 題小測 → 再依教材推導漫畫提示詞（約 25 秒）…";
       CURRICULUM.aiQuizRetry = false;
       lessonBook.isHistorical = false;
       try {
@@ -706,6 +700,7 @@ function wireLessonActionButtons() {
         });
         if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
         if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+        if (res && res.generator_brief !== undefined) CURRICULUM.generatorBrief = res.generator_brief;
       } catch (e) { toast(e.message); }
       await renderLesson();
       renderMcForm();
@@ -783,11 +778,10 @@ async function renderLesson() {
       : "";
     const actions =
       `<div class="lv-actions">` +
-        `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 生成我的專屬漫畫教材</button>` +
-        `<button type="button" class="btn ghost small" id="aiAdvisorReviewBtn">🧠 讓 AI 顧問看教材＆寫提示詞</button>` +
+        `<button type="button" class="btn primary small" id="aiAdvisorPlanBtn">🧠 讓 AI 顧問規劃我的專屬漫畫教材（含 3 題小測）</button>` +
         `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
         `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
-        `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
+        `<span class="muted">由 AI 顧問決定教什麼、出 3 題小測，再按教材推導漫畫提示詞</span>` +
       `</div>` +
       renderGeneratorBriefBox();
     const intro = levels.length
@@ -996,8 +990,8 @@ function renderAiMcForm() {
   const prev = CURRICULUM.aiQuizRetry ? null : quiz.attempt;
   const hasDetails = !!(prev && Array.isArray(prev.details) && prev.details.length);
   const locked = hasDetails;
-  const passScore = quiz.passScore || 4;
-  const total = quiz.total || (quiz.questions || []).length || 5;
+  const passScore = quiz.passScore || 2;
+  const total = quiz.total || (quiz.questions || []).length || 3;
 
   let html = `<div class="lv-note" style="margin-bottom:10px">🤖 <b>根據「${esc(ai.title)}」（Lv.${ai.level}）生成的專屬小測</b> · 共 ${total} 題，答對 ≥${passScore} 題即及格</div>`;
 

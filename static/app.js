@@ -673,6 +673,42 @@ function renderTradeAiSuggestions(suggestions) {
   });
 }
 
+function renderComicBriefPreview(brief) {
+  const box = $("#comicBriefPreview");
+  if (!box) return;
+  if (!brief || !brief.prompt_text || (brief.target !== "comic" && brief.target !== "both")) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML =
+    `<span>🧠 <b>AI 顧問提示詞已生效：</b>${esc(brief.prompt_text)}</span>` +
+    `<button type="button" class="btn ghost small" id="comicClearBriefBtn">✕ 清除提示詞</button>`;
+  const clr = $("#comicClearBriefBtn");
+  if (clr) {
+    clr.onclick = async () => {
+      try {
+        await api("/api/me/ai-generator-brief", {method: "POST", body: {prompt_text: "", target: "both", art_style: "", suggestions: ""}});
+        renderComicBriefPreview(null);
+        if (typeof window.onGeneratorBriefUpdated === "function") window.onGeneratorBriefUpdated(null, false);
+      } catch {}
+    };
+  }
+}
+window.renderComicBriefPreview = renderComicBriefPreview;
+
+async function refreshComicBriefBanner() {
+  try {
+    const d = await api("/api/me/ai-generator-brief");
+    renderComicBriefPreview(d && d.brief);
+    return d && d.brief;
+  } catch {
+    renderComicBriefPreview(null);
+    return null;
+  }
+}
+
 async function sendTradeAiMessage(text) {
   if (!tradeAiCtrl) return;
   tradeAiCtrl.appendMessage("user", text);
@@ -950,41 +986,6 @@ function wireAiCompanion() {
       dots.innerHTML = comicBook.panels.map((_, i) =>
         `<button type="button" class="comic-dot${i === comicBook.index ? " on" : ""}" data-page="${i}" aria-label="第 ${i + 1} 頁"></button>`
       ).join("");
-    }
-  }
-
-  function renderComicBriefPreview(brief) {
-    const box = $("#comicBriefPreview");
-    if (!box) return;
-    if (!brief || !brief.prompt_text || (brief.target !== "comic" && brief.target !== "both")) {
-      box.classList.add("hidden");
-      box.innerHTML = "";
-      return;
-    }
-    box.classList.remove("hidden");
-    box.innerHTML =
-      `<span>🧠 <b>AI 顧問提示詞已生效：</b>${esc(brief.prompt_text)}</span>` +
-      `<button type="button" class="btn ghost small" id="comicClearBriefBtn">✕ 清除提示詞</button>`;
-    const clr = $("#comicClearBriefBtn");
-    if (clr) {
-      clr.onclick = async () => {
-        try {
-          await api("/api/me/ai-generator-brief", {method: "POST", body: {prompt_text: "", target: "both", art_style: "", suggestions: ""}});
-          renderComicBriefPreview(null);
-          if (typeof window.onGeneratorBriefUpdated === "function") window.onGeneratorBriefUpdated(null, false);
-        } catch {}
-      };
-    }
-  }
-
-  async function refreshComicBriefBanner() {
-    try {
-      const d = await api("/api/me/ai-generator-brief");
-      renderComicBriefPreview(d && d.brief);
-      return d && d.brief;
-    } catch {
-      renderComicBriefPreview(null);
-      return null;
     }
   }
 

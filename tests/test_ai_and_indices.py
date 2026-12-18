@@ -361,10 +361,10 @@ def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatc
     lesson = gen["lesson"]
     recs = gen["recommendations"]
 
-    # 1. Public quiz has 5 questions and strips answer/explain
+    # 1. Public quiz has 3 questions and strips answer/explain
     quiz = lesson["quiz"]
-    assert quiz["total"] == 5 and quiz["passScore"] == 4
-    assert len(quiz["questions"]) == 5
+    assert quiz["total"] == 3 and quiz["passScore"] == 2
+    assert len(quiz["questions"]) == 3
     for q in quiz["questions"]:
         assert "answer" not in q and "explain" not in q
         assert len(q["choices"]) == 4
@@ -387,7 +387,7 @@ def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatc
 
     # Passing submit
     good_sub = c.post("/api/me/ai-lesson/quiz/submit", json={"answers": correct_answers}).json()
-    assert good_sub["score"] == 5 and good_sub["passed"] is True
+    assert good_sub["score"] == 3 and good_sub["passed"] is True
     assert good_sub["recommendations"]["quiz_passed"] is True
     assert good_sub["recommendations"]["can_boost"] is False  # still needs 1 of 3 buy
 
@@ -509,7 +509,7 @@ def test_manga_lesson_pages_and_unified_ai_library_history(feed):
     hist_l1 = u1.get(f"/api/me/ai-library/lesson/{lesson1_id}").json()
     assert hist_l1["kind"] == "lesson"
     assert hist_l1["id"] == lesson1_id
-    assert len(hist_l1["pages"]) >= 4 and len(hist_l1["quiz"]["questions"]) == 5
+    assert len(hist_l1["pages"]) >= 4 and len(hist_l1["quiz"]["questions"]) == 3
 
     # 7. Delete Comic #1 removes it cleanly while leaving lessons intact
     del_res = u1.delete(f"/api/me/ai-library/comic/{comic_id}").json()
@@ -540,42 +540,32 @@ def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
     ppt_pages = [p for p in fb["pages"] if p["mode"] == "ppt"]
     assert len(ppt_pages) >= 2 and len(ppt_pages[0]["ppt_slide"]["bullets"]) >= 2
 
-    # 3. Verify Two-Agent orchestration (Agent 1 call -> Agent 2 call receives Agent 1 blueprint)
+    # 3. Verify Two-Stage Advisor-First orchestration:
+    # Stage 1 (AI Advisor decides & writes textbook + 3 quiz Qs) -> Stage 2 (reads finished textbook & derives comic_prompt)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
 
     recorded_calls = []
-    agent1_payload = {
+    stage1_payload = {
         "level": 2,
-        "director_note": "先从凌晨宿舍看盘焦虑切入，再用两页PPT讲清长期复利与跨行业配置。",
-        "long_term_concept": "留在市场里的时间与跨行业低相关性",
-        "lesson_title": "别在深夜盯K线：用长期配置睡个好觉",
-        "outline": [
-            {"page": 1, "mode": "story", "location": "港大宿舍・深夜", "beat": "盯盘睡不着"},
-            {"page": 2, "mode": "ppt", "location": "理财导师研讨室·投影幕", "slide_focus": "复利与择时对比"},
-            {"page": 3, "mode": "story", "location": "维港黄昏步道", "beat": "豁然开朗去下单"},
-        ],
-    }
-    agent2_payload = {
+        "director_note": "顾问决策：先切入凌晨宿舍看盘焦虑，再用 PPT 讲清时间复利，配 3 道自测题。",
         "title": "别在深夜盯K线：用长期配置睡个好觉",
         "pages": [
             {
                 "mode": "story",
                 "location": "港大宿舍・深夜",
                 "title": "第一步：深夜盯着屏幕睡不着",
-                "dialogue": "半夜两点半还在刷分时图，明天早八课怎么办呀……",
+                "bubbles": [{"speaker": "student", "text": "半夜还在刷分时图！"}],
                 "caption": "宿舍灯光昏暗，短线波动放大了每一次情绪起伏。",
                 "key_point": "频繁盯短期价格只会加剧焦虑，对长期收益无益。",
-                "visual_prompt": "late night university dorm room desk lamp glowing laptop",
             },
             {
                 "mode": "ppt",
-                "location": "理财导师研讨室・投影幕",
+                "location": "理财导师研讨室·投影幕",
                 "title": "第二步：PPT 拆解时间复利规律",
-                "dialogue": "来看这页 PPT：决定长期收益的是持有时间，不是猜明天涨跌！",
+                "bubbles": [{"speaker": "mentor", "text": "看长期复利对比！"}],
                 "caption": "导师用对比数据说明长期持有的复利威力。",
                 "key_point": "时间站在耐心的分散投资者这一边。",
-                "visual_prompt": "mentor pointing at clean upward line chart on seminar display",
                 "ppt_slide": {
                     "deck_tag": "Lv.2 基础・长期投资 PPT",
                     "slide_title": "时间复利 vs 频繁短线折腾",
@@ -592,15 +582,22 @@ def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
                 "mode": "story",
                 "location": "维港黄昏步道",
                 "title": "第三步：合上电脑走出宿舍",
-                "dialogue": "原来把底仓配好后，睡个安稳觉才是最好的策略！",
-                "caption": "走出研讨室，准备完成小测并挑选 1 只互补长期资产。",
+                "bubbles": [{"speaker": "student", "text": "睡安稳觉最稳当！"}],
+                "caption": "走出研讨室，准备完成 3 题小测并挑选 1 只互补长期资产。",
                 "key_point": "小测及格 + 3 选 1 实战建仓。",
-                "visual_prompt": "golden hour Victoria Harbour walkway calm smiling student",
             },
         ],
         "questions": [],
         "portfolio_summary": "建议建立长期跨行业核心底仓。",
         "recommendations": [{"symbol": "SPY", "name": "标普500 ETF", "sector": "宽基ETF", "reason": "长期稳健核心底仓"}],
+    }
+    stage2_payload = {
+        "comic_prompt": "围绕教材《别在深夜盯K线》，从宿舍深夜焦虑特写切入研讨室复利PPT对比，最后维港海风释怀。",
+        "page_prompts": [
+            {"page": 1, "visual_prompt": "over-the-shoulder midnight dorm desk phone chart closeup"},
+            {"page": 2, "visual_prompt": "medium shot female advisor pointing at bright projector chart"},
+            {"page": 3, "visual_prompt": "wide scenic harbour promenade sunset relaxed smile"},
+        ],
     }
 
     class FakeResp:
@@ -614,20 +611,23 @@ def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
     def fake_post(url, **kw):
         recorded_calls.append(kw.get("json"))
         if len(recorded_calls) == 1:
-            return FakeResp(agent1_payload)
-        return FakeResp(agent2_payload)
+            return FakeResp(stage1_payload)
+        return FakeResp(stage2_payload)
 
     monkeypatch.setattr("requests.post", fake_post)
-    two_agent_res = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    two_stage_res = c.post("/api/me/ai-lesson/generate").json()["lesson"]
     assert len(recorded_calls) == 2
-    # Agent 2 received Agent 1's blueprint/director_note in its user message
-    agent2_user_msg = recorded_calls[1]["messages"][1]["content"]
-    assert "留在市场里的时间与跨行业低相关性" in agent2_user_msg
-    assert two_agent_res["director_note"] == agent1_payload["director_note"]
-    assert two_agent_res["pages"][0]["mode"] == "story"
-    assert two_agent_res["pages"][0]["location"] == "港大宿舍・深夜"
-    assert two_agent_res["pages"][1]["mode"] == "ppt"
-    assert len(two_agent_res["pages"][1]["ppt_slide"]["bullets"]) == 3
+    # Stage 2 receives the completed textbook from Stage 1
+    stage2_user_msg = recorded_calls[1]["messages"][1]["content"]
+    assert "别在深夜盯K线：用长期配置睡个好觉" in stage2_user_msg
+    assert "第一步：深夜盯着屏幕睡不着" in stage2_user_msg
+    assert two_stage_res["director_note"] == stage1_payload["director_note"]
+    assert two_stage_res["comic_prompt"] == stage2_payload["comic_prompt"]
+    assert two_stage_res["pages"][0]["visual_prompt"] == stage2_payload["page_prompts"][0]["visual_prompt"]
+    assert two_stage_res["pages"][0]["mode"] == "story"
+    assert two_stage_res["pages"][1]["mode"] == "ppt"
+    assert len(two_stage_res["quiz"]["questions"]) == 3 and two_stage_res["quiz"]["passScore"] == 2
+    assert len(two_stage_res["pages"][1]["ppt_slide"]["bullets"]) == 3
 
 
 def test_bubble_stage_direction_stripping_multi_split_and_location_clean(feed):
@@ -1089,34 +1089,33 @@ def test_advisor_inspects_textbook_writes_prompt_brief_and_feeds_generators(feed
                 }, ensure_ascii=False),
             })
 
-        # Two-agent textbook pipeline (Agent 1 then Agent 2)
-        if "Agent 1" in sys_txt:
+        # Two-stage textbook pipeline (Stage 1 Advisor textbook+quiz -> Stage 2 Manga Prompt Director)
+        if "Stage 1" in sys_txt:
             return FakeResp({
                 "role": "assistant",
                 "content": _json.dumps({
                     "level": 2,
                     "director_note": "按顾问指令加入地铁通勤暴跌沙盘测试。",
-                    "long_term_concept": "回撤控制与跨行业对冲",
-                    "lesson_title": "地铁暴跌演习：如何稳住 NVDA 波动",
-                    "outline": [
-                        {"page": 1, "mode": "story", "location": "港铁车厢", "beat": "模拟暴跌25%"},
-                        {"page": 2, "mode": "ppt", "location": "创客白板室", "beat": "PPT拆解回撤"},
-                        {"page": 3, "mode": "story", "location": "天台花园", "beat": "完成调仓纪律"},
+                    "title": "地铁暴跌演习：如何稳住 NVDA 波动",
+                    "pages": [
+                        {"mode": "story", "location": "港铁车厢", "title": "第一步：暴跌模拟", "bubbles": [{"speaker": "student", "text": "回撤这么痛！"}], "caption": "地铁车厢模拟回撤。", "key_point": "分散可减震。"},
+                        {"mode": "ppt", "location": "创客白板室", "title": "第二步：PPT 拆解", "bubbles": [{"speaker": "mentor", "text": "看回撤对称表。"}], "caption": "对比单押与宽基。", "key_point": "跌50%需涨100%回本。", "ppt_slide": {"deck_tag": "长期风控", "slide_title": "回撤非对称数学", "bullets": ["要点1", "要点2", "要点3"]}},
+                        {"mode": "story", "location": "天台花园", "title": "第三步：立下纪律", "bubbles": [{"speaker": "student", "text": "立刻去分散！"}], "caption": "天台决定调仓。", "key_point": "执行组合再平衡。"},
                     ],
+                    "questions": [],
+                    "portfolio_summary": "NVDA 占比偏高，建议补入宽基与消费。",
+                    "recommendations": [{"symbol": "SPY", "name": "标普500 ETF", "sector": "宽基ETF", "reason": "核心分散底仓"}],
                 }, ensure_ascii=False),
             })
         return FakeResp({
             "role": "assistant",
             "content": _json.dumps({
-                "title": "地铁暴跌演习：如何稳住 NVDA 波动",
-                "pages": [
-                    {"mode": "story", "location": "港铁车厢", "title": "第一步：暴跌模拟", "bubbles": [{"speaker": "student", "text": "回撤这么痛！"}], "caption": "地铁车厢模拟回撤。", "key_point": "分散可减震。", "visual_prompt": "mtr phone view"},
-                    {"mode": "ppt", "location": "创客白板室", "title": "第二步：PPT 拆解", "bubbles": [{"speaker": "mentor", "text": "看回撤对称表。"}], "caption": "对比单押与宽基。", "key_point": "跌50%需涨100%回本。", "visual_prompt": "seminar screen", "ppt_slide": {"deck_tag": "长期风控", "slide_title": "回撤非对称数学", "bullets": ["要点1", "要点2", "要点3"]}},
-                    {"mode": "story", "location": "天台花园", "title": "第三步：立下纪律", "bubbles": [{"speaker": "student", "text": "立刻去分散！"}], "caption": "天台决定调仓。", "key_point": "执行组合再平衡。", "visual_prompt": "rooftop wide shot"},
+                "comic_prompt": "在港铁与天台之间演绎NVDA 25%暴跌压力测试与跨行业配置对比。",
+                "page_prompts": [
+                    {"page": 1, "visual_prompt": "mtr phone view"},
+                    {"page": 2, "visual_prompt": "seminar screen"},
+                    {"page": 3, "visual_prompt": "rooftop wide shot"},
                 ],
-                "questions": [],
-                "portfolio_summary": "NVDA 占比偏高，建议补入宽基与消费。",
-                "recommendations": [{"symbol": "SPY", "name": "标普500 ETF", "sector": "宽基ETF", "reason": "核心分散底仓"}],
             }, ensure_ascii=False),
         })
 

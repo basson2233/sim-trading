@@ -32,8 +32,8 @@ from .universe import UNIVERSE
 
 log = logging.getLogger("sim-trading")
 
-QUIZ_TOTAL = 5
-QUIZ_PASS_SCORE = 4
+QUIZ_TOTAL = 3
+QUIZ_PASS_SCORE = 2
 
 LEVELS = [
     {"level": 1, "name": "入门", "topic": "认识股票与账户"},
@@ -76,7 +76,7 @@ def ensure_lesson_schema(db: Any) -> None:
         "CREATE TABLE IF NOT EXISTS ai_lessons ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, level INTEGER NOT NULL, "
         "title TEXT NOT NULL, markdown TEXT NOT NULL, comic_title TEXT, created_at TEXT NOT NULL, "
-        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT, hints_json TEXT, art_style TEXT)"
+        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT, hints_json TEXT, art_style TEXT, comic_prompt TEXT)"
     )
     cols = {r[1] for r in db.execute("PRAGMA table_info(ai_lessons)").fetchall()}
     if "quiz_json" not in cols:
@@ -91,6 +91,8 @@ def ensure_lesson_schema(db: Any) -> None:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN hints_json TEXT")
     if "art_style" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN art_style TEXT")
+    if "comic_prompt" not in cols:
+        db.execute("ALTER TABLE ai_lessons ADD COLUMN comic_prompt TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_lessons_user ON ai_lessons(username, id)")
 
     db.execute(
@@ -221,6 +223,7 @@ def get_textbook_inspection_bundle(db: Any, username: str) -> dict[str, Any]:
             "comic_title": lesson.get("comic_title") or "",
             "art_style": lesson.get("art_style") or "",
             "director_note": lesson.get("director_note") or "",
+            "comic_prompt": lesson.get("comic_prompt") or "",
             "created_at": lesson.get("created_at") or "",
             "pages": pages_view,
             "quiz_summary": {
@@ -473,7 +476,7 @@ def _fallback_quiz(level: int, comic: dict[str, Any] | None, story: dict[str, An
             "answer": item["answer"],
             "explain": item["explain"],
         }
-        for idx, item in enumerate(raw)
+        for idx, item in enumerate(raw[:QUIZ_TOTAL])
     ]
 
 
@@ -946,6 +949,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
     pages_raw = row[8] if len(row) > 8 else None
     director_note = (row[9] if len(row) > 9 else None) or ""
     art_style = (row[10] if len(row) > 10 else None) or ""
+    comic_prompt = (row[11] if len(row) > 11 else None) or ""
     lv = max(1, min(5, int(level_raw)))
 
     quiz_list: list[dict[str, Any]] | None = None
@@ -1016,6 +1020,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         "title": title,
         "director_note": director_note,
         "art_style": art_style,
+        "comic_prompt": comic_prompt,
         "markdown": markdown,
         "pages": pages,
         "comic_title": comic_title or "",
@@ -1028,7 +1033,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
 def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     ensure_lesson_schema(db)
     row = db.execute(
-        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
+        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style, comic_prompt "
         "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
         (username,),
     ).fetchone()
@@ -1042,13 +1047,13 @@ def _get_raw_quiz(db: Any, username: str, lesson_id: int | None = None) -> tuple
     ensure_lesson_schema(db)
     if lesson_id is not None:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style, comic_prompt "
             "FROM ai_lessons WHERE username = ? AND id = ?",
             (username, int(lesson_id)),
         ).fetchone()
     else:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style, comic_prompt "
             "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
             (username,),
         ).fetchone()
@@ -1074,13 +1079,14 @@ def _save_lesson(
     pages: list[dict[str, Any]],
     director_note: str = "",
     art_style: str = "",
+    comic_prompt: str = "",
 ) -> int:
     ensure_lesson_schema(db)
     now = datetime.now(timezone.utc).isoformat()
     # Keep previous lessons so users can revisit past manga textbooks in 生成記錄
     cur = db.execute(
-        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style) "
-        "VALUES (?,?,?,?,?,?,?,NULL,?,?,?)",
+        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style, comic_prompt) "
+        "VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?)",
         (
             username,
             level,
@@ -1092,6 +1098,7 @@ def _save_lesson(
             json.dumps(pages, ensure_ascii=False),
             director_note or "",
             (art_style or "").strip()[:80],
+            (comic_prompt or "").strip()[:800],
         ),
     )
     return int(cur.lastrowid)
@@ -1269,7 +1276,7 @@ def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) ->
         }
     if kind == "lesson":
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style, comic_prompt "
             "FROM ai_lessons WHERE id = ? AND username = ?",
             (int(item_id), username),
         ).fetchone()
@@ -1412,16 +1419,28 @@ _PPT_VENUES = ["创客玻璃白板室", "咖啡馆投影角落", "图书馆研�
 _PPT_SLOT_PAIRS = [(2, 4), (3, 4), (2, 3), (3, 5)]
 
 
-def _agent1_plan_curriculum_story(
+def _default_comic_prompt_from_textbook(title: str, pages: list[dict[str, Any]], style_label: str = "新海诚风") -> str:
+    """Deterministic fallback manga master prompt synthesized from finished textbook pages."""
+    locs = [str(p.get("location") or "").strip() for p in pages if isinstance(p, dict) and p.get("location")]
+    kps = [str(p.get("key_point") or "").strip() for p in pages if isinstance(p, dict) and p.get("key_point")]
+    loc_str = " → ".join(dict.fromkeys(locs[:4])) or "校园日常与研讨室"
+    kp_str = kps[0][:40] if kps else "风险分散与长期复利"
+    return (
+        f"围绕教材《{title[:28]}》创作{style_label}漫画：沿着「{loc_str}」多场景切换，"
+        f"用丰富镜头景别与人物互动演绎「{kp_str}」，搭配研讨室 PPT 对比让新手一目了然。"
+    )[:220]
+
+
+def _stage1_advisor_author_textbook_and_quiz(
     level_hint: int,
-    prev_level: int | None,
+    prev_lesson: dict[str, Any] | None,
     comic: dict[str, Any],
     story: dict[str, Any],
     cfg: dict[str, Any],
     art_style: str = "",
     advisor_prompt: str = "",
-) -> dict[str, Any]:
-    """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a varied story + PPT outline."""
+) -> dict[str, Any] | None:
+    """Stage 1 (AI 顾问教学决策与教材/小测编写): decides topic & level, writes 5-page textbook, strictly 3 questions & 3 picks."""
     from .cloud_store import group_recent_chat_turns
     from .comic_avatar import resolve_art_style
 
@@ -1434,6 +1453,7 @@ def _agent1_plan_curriculum_story(
 
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
+    candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
     levels_desc = "；".join(
         f"Lv.{l['level']} {l['name']}（{l['topic']} -> 长期重点：{_LEVEL_LONG_TERM_CONCEPTS[l['level']]}）"
         for l in LEVELS
@@ -1444,9 +1464,22 @@ def _agent1_plan_curriculum_story(
         for turn_msgs in recent_turns
         for c in turn_msgs
     ]
+
+    prev_level = prev_lesson["level"] if prev_lesson else None
+    prev_summary = None
+    if prev_lesson:
+        pq = prev_lesson.get("quiz") or {}
+        patt = pq.get("attempt") if isinstance(pq.get("attempt"), dict) else None
+        prev_summary = {
+            "level": prev_lesson.get("level"),
+            "title": prev_lesson.get("title"),
+            "quiz_score": f"{patt.get('score')}/{patt.get('total')}" if patt else "未提交",
+        }
+
     payload = json.dumps(
         {
             "previous_level": prev_level,
+            "previous_lesson_summary": prev_summary,
             "suggested_level": level_hint,
             "art_style": style_label,
             "advisor_prompt_directive": clean_advisor_prompt,
@@ -1458,112 +1491,29 @@ def _agent1_plan_curriculum_story(
             "total": story.get("total"),
             "positions": positions[:6],
             "held_symbols": sorted(held_set),
-            "recent_trades": (story.get("recent_trades") or [])[:6],
-            "recent_chats": recent_chats_flat,
-        },
-        ensure_ascii=False,
-        default=str,
-    )
-    system = (
-        f"你是【Agent 1：投资课程总策划与生活剧情导演】（本课画风：{style_label}）。你的任务不是直接写正文，而是先冷静思考用户的真实盲点，"
-        "然后规划一份「新鲜不重复的真实生活剧情 + 长期投资概念 PPT」混合教学蓝图给下一个编剧 Agent。全程使用标准普通话（简体中文，不要粤语）。\n"
-        "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须优先严格遵循其中指定的教学重点、剧情要求、场景/节奏与避坑方向来策划本课！\n"
-        f"课程 5 级体系：{levels_desc}\n"
-        "思考要求：\n"
-        "1. 结合用户真实持仓/买卖/对话与漫画，确定最合适的等级 level（一般等于 previous_level 或升 1 级，绝不跳级）。\n"
-        "2. 选定 1 个必须纠正或强化的「长期投资核心理念」(long_term_concept)，例如：时间复利、少做短线择时、跨行业低相关性、企业护城河、回撤非对称数学、核心-卫星配置。\n"
-        "3. 设计 5 页结构各异的教学蓝图(outline)，打破固定模板：\n"
-        f"   - 其中 3 页【story 真实情景】优先使用本次随机指派地点：{'、'.join(picked_story_locs)}（可自由用倒叙、吐槽对比、生活比喻等不同手法，绝不要千篇一律站讲台说教！）；\n"
-        "   - location 字段必须简短干净（最多 8 个字），严禁写括号画面说明；\n"
-        f"   - 第 {ppt_slots[0]} 页与第 {ppt_slots[1]} 页必须是【ppt 课件讲解页】（地点：{ppt_venue}，用清晰 PPT 讲透长期投资原理与用户组合数字对比）。\n"
-        "严格输出纯 JSON（不要代码块）："
-        '{"level":1,"director_note":"80字内策划诊断与教学意图",'
-        '"long_term_concept":"本课聚焦的长期投资核心理念",'
-        '"lesson_title":"本课教材标题",'
-        f'"outline":[{{"page":1,"mode":"story","location":"{picked_story_locs[0]}","beat":"开篇冲突或生活隐喻"}},{{"page":2,"mode":"{"ppt" if 2 in ppt_slots else "story"}","location":"{ppt_venue if 2 in ppt_slots else picked_story_locs[1]}","beat":"承接推进"}},{{"page":3,"mode":"{"ppt" if 3 in ppt_slots else "story"}","location":"{ppt_venue if 3 in ppt_slots else picked_story_locs[1]}","beat":"原理拆解或日常顿悟"}},{{"page":4,"mode":"{"ppt" if 4 in ppt_slots else "story"}","location":"{ppt_venue if 4 in ppt_slots else picked_story_locs[2]}","beat":"实操对比"}},{{"page":5,"mode":"{"ppt" if 5 in ppt_slots else "story"}","location":"{ppt_venue if 5 in ppt_slots else picked_story_locs[2]}","beat":"行动收尾"}}]}}'
-    )
-    try:
-        r = requests.post(
-            f"{cfg['base_url']}/chat/completions",
-            headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
-            json={
-                "model": cfg["model"],
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.78,
-                "max_tokens": 900,
-            },
-            timeout=25,
-        )
-        if r.status_code == 200:
-            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-            plan = _extract_json_obj(raw)
-            if isinstance(plan, dict) and (plan.get("director_note") or plan.get("outline")):
-                lv = int(plan.get("level") or level_hint)
-                if prev_level is not None:
-                    lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
-                plan["level"] = max(1, min(5, lv))
-                return plan
-        else:
-            log.warning("Agent 1 plan HTTP %s: %s", r.status_code, (r.text or "")[:200])
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Agent 1 planning failed: %s", exc)
-    return _fallback_director_plan(level_hint, comic, story)
-
-
-def _agent2_author_courseware(
-    plan: dict[str, Any],
-    comic: dict[str, Any],
-    story: dict[str, Any],
-    cfg: dict[str, Any],
-    art_style: str = "",
-    advisor_prompt: str = "",
-) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
-    """Agent 2 (剧情漫画编剧与长期投资 PPT 制作 Agent): turns Agent 1's blueprint into varied pages, quiz & 3 picks."""
-    from .comic_avatar import resolve_art_style
-
-    _, style_label = resolve_art_style(art_style)
-    clean_advisor_prompt = (advisor_prompt or "").strip()[:800]
-    positions = story.get("positions") or []
-    held_set = set(_held_symbols(positions))
-    candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
-    lv = max(1, min(5, int(plan.get("level") or 1)))
-    director_note = str(plan.get("director_note") or "").strip()[:160]
-
-    payload = json.dumps(
-        {
-            "director_plan": plan,
-            "art_style": style_label,
-            "advisor_prompt_directive": clean_advisor_prompt,
-            "comic": {
-                "title": comic.get("title"),
-                "lesson": comic.get("lesson"),
-            },
-            "total": story.get("total"),
-            "positions": positions[:6],
-            "held_symbols": sorted(held_set),
             "candidate_symbols_for_recommendations": candidate_symbols,
             "recent_trades": (story.get("recent_trades") or [])[:6],
+            "recent_10_dialogues": recent_chats_flat,
         },
         ensure_ascii=False,
         default=str,
     )
     system = (
-        f"你是【Agent 2：真实生活剧情漫画编剧（当前画风：{style_label}）+ 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
-        "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须优先严格遵循其中指定的教学重点、剧情要求、场景/节奏与避坑方向来编写本课漫画与 PPT！\n"
-        "请严格按照 director_plan 中的策划蓝图(outline)创作最终教材：\n"
-        "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles(对话气泡数组)、caption、key_point、visual_prompt。\n"
-        "   - bubbles 对话气泡规则（非常重要！）：\n"
-        "     * story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡；每句仅 6~16 个字（绝不长篇大论！）。\n"
-        "     * 格式：[{\"speaker\":\"student\"|\"mentor\",\"text\":\"纯口语短句\"}]。\n"
-        "     * 严禁在 text 里写任何括号动作提示（如「主角（边走边打字）」「（叹气）」）或人物前缀（如「主角：」「老师：」）！气泡内只能是角色真实开口说的话；动作、手机备忘录、风景描写全部写进 caption 和 visual_prompt！\n"
-        "   - 对于 mode=\"ppt\" 页（按蓝图安排 2 页 PPT）：除了导师短句 bubbles，必须包含完整 ppt_slide 对象：\n"
-        "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1(含长期投资原理或复利/回撤直觉)\",\"要点2(结合用户真实持仓)\",\"要点3(可执行纪律)\"]}\n"
-        "   - visual_prompt：简短英文画面描述——**每一页必须切换不同镜头景别（overhead/over-shoulder/low-angle/close-up/wide）与具体有趣的人物动作或道具互动**，绝不套用站讲台或看海夕阳的老套构图！\n"
-        "2. questions（5 道单选题）：紧扣本课 PPT 长期投资概念与用户真实组合，每题 A/B/C/D 四选一、answer、explain。\n"
-        "3. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期配置、能互补用户当前持仓的美股，并写一句 portfolio_summary。\n"
+        f"你是【Stage 1：Evelyn AI 理财顾问兼主讲导师】。全程使用标准普通话（简体中文，不要粤语）。\n"
+        "你的职责是完全自主决定本课「教什么内容」与「小测怎么考」——先看用户的真实持仓、买卖记录、最近 10 次对话和上一课小测表现：\n"
+        f"课程 5 级体系：{levels_desc}\n"
+        "【最高优先级】若输入中 `advisor_prompt_directive` 非空，必须优先遵循其中的教学要求。\n"
+        "创作要求：\n"
+        "1. level 与 director_note：自主决定最适合的等级（一般等于 previous_level 或升 1 级），并用 80 字以内写明「本课我决定教什么、为什么这样设计」。\n"
+        "2. pages（5 页教材正文）：标题依次以「第一步：…」「第二步：…」开头，每页包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles、caption、key_point。\n"
+        f"   - 其中 3 页【story 真实生活情景】结合推荐地点（{'、'.join(picked_story_locs)}），2 页【ppt 课件讲解页】安排在第 {ppt_slots[0]} 与第 {ppt_slots[1]} 页（地点：{ppt_venue}）并附带完整 ppt_slide 对象：\n"
+        "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1\",\"要点2\",\"要点3\"]}\n"
+        "   - bubbles 对话气泡规则：story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡，每句 6~16 字纯口语，格式 [{\"speaker\":\"student\"|\"mentor\",\"text\":\"...\"}]，严禁写括号动作描写或说话人前缀！\n"
+        f"3. questions（严格输出恰好 {QUIZ_TOTAL} 道单选题！绝不要超过或少于 {QUIZ_TOTAL} 题！）：由你根据这课教材亲手出题，紧扣教材重点与用户持仓，每题 A/B/C/D 四选一、answer、explain。\n"
+        "4. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期互补的美股并写一句 portfolio_summary。\n"
+        "注意：本阶段你只需专注写好教材文字、PPT 数据、3 道小测题与 3 只选股，不需要编造英文绘图 prompt（下一阶段会专门根据你写完的教材来推导漫画提示词）。\n"
         "严格输出纯 JSON（不要代码块）："
-        '{"title":"本课标题","pages":[{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"},{"speaker":"mentor","text":"6~16字回应"}],"caption":"旁白与动作场景描写","key_point":"本页重点","visual_prompt":"..."}],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
+        '{"level":2,"director_note":"80字内教学决策理由","title":"本课教材标题","pages":[{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"}],"caption":"旁白与动作描写","key_point":"本页重点"}],"questions":[...3题...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
     )
     try:
         r = requests.post(
@@ -1574,56 +1524,154 @@ def _agent2_author_courseware(
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
                 "response_format": {"type": "json_object"},
                 "temperature": 0.72,
-                "max_tokens": 3600,
+                "max_tokens": 3400,
             },
-            timeout=55,
+            timeout=50,
         )
         if r.status_code != 200:
-            log.warning("Agent 2 courseware HTTP %s: %s", r.status_code, (r.text or "")[:200])
+            log.warning("Stage 1 textbook authoring HTTP %s: %s", r.status_code, (r.text or "")[:200])
             return None
         raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         data = _extract_json_obj(raw)
-        if not data:
+        if not isinstance(data, dict):
             return None
-        title = str(data.get("title") or plan.get("lesson_title") or "").strip() or LEVELS[lv - 1]["topic"]
-        pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
-        raw_md = str(data.get("markdown") or "").strip()
-        if len(raw_md) >= 80 and "第一步" in raw_md:
-            md = raw_md
-        else:
-            md = _pages_to_markdown(title, str(comic.get("title") or ""), pages, director_note=director_note)
-        quiz_list = _normalize_quiz(data.get("questions"), lv, comic, story)
-        summary, recs = _normalize_recommendations(
-            data.get("recommendations"),
-            positions,
-            raw_summary=str(data.get("portfolio_summary") or ""),
-        )
-        return lv, title, md, pages, quiz_list, summary, recs, director_note
+        lv = int(data.get("level") or level_hint)
+        if prev_level is not None:
+            lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
+        data["level"] = max(1, min(5, lv))
+        return data
     except Exception as exc:  # noqa: BLE001
-        log.warning("Agent 2 courseware generation failed: %s", exc)
+        log.warning("Stage 1 textbook authoring failed: %s", exc)
         return None
+
+
+def _stage2_derive_manga_prompts_from_textbook(
+    title: str,
+    director_note: str,
+    pages: list[dict[str, Any]],
+    cfg: dict[str, Any] | None,
+    art_style: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Stage 2 (先读完教材，再推导出总漫画提示词 + 每页分镜英文画面提示词)."""
+    from .comic_avatar import resolve_art_style
+
+    _, style_label = resolve_art_style(art_style)
+    default_master = _default_comic_prompt_from_textbook(title, pages, style_label=style_label)
+
+    if not cfg or not cfg.get("enabled"):
+        return default_master, pages
+
+    textbook_digest = {
+        "art_style": style_label,
+        "textbook_title": title,
+        "advisor_teaching_goal": director_note,
+        "finished_pages": [
+            {
+                "page": p.get("page"),
+                "mode": p.get("mode"),
+                "location": p.get("location"),
+                "title": p.get("title"),
+                "dialogue": p.get("dialogue"),
+                "caption": p.get("caption"),
+                "key_point": p.get("key_point"),
+            }
+            for p in pages
+        ],
+    }
+    system = (
+        f"你是【Stage 2：漫画提示词与分镜导演 Agent】（当前指定画风：{style_label}）。\n"
+        "AI 顾问刚刚已经定稿了完整的 5 页教材正文。请你先认真通读这份教材（finished_pages 与 advisor_teaching_goal），\n"
+        "然后【完全根据教材已经写好的内容】构思并输出：\n"
+        "1. `comic_prompt`：一段 45~110 字的简体中文「漫画创作总提示词」（总结整套教材的核心画面叙事线索、场景转换、人物情感反差与画风要点，方便用户阅读或后续投资漫画复用）。\n"
+        "2. `page_prompts`：针对每一页教材（page 1..N），设计一条对应的简短英文画面绘图提示词 `visual_prompt`：\n"
+        "   - 必须忠实还原该页教材的 location 与 caption 动作；\n"
+        "   - **每一页必须刻意切换不同摄影景别**（如 overhead top-down / over-the-shoulder / low-angle wide / extreme close-up / two-shot medium），加入具体道具互动（咖啡杯、手机屏幕、餐巾纸草图、PPT 大屏、地铁扶手等）；\n"
+        "   - 如果是 ppt 页，描述年轻女理财导师站在发光大屏图表旁讲解，严禁在图中写字或气泡。\n"
+        "严格输出纯 JSON（不要代码块）："
+        '{"comic_prompt":"45~110字中文漫画总提示词","page_prompts":[{"page":1,"visual_prompt":"..."},{"page":2,"visual_prompt":"..."}]}'
+    )
+    try:
+        r = requests.post(
+            f"{cfg['base_url']}/chat/completions",
+            headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+            json={
+                "model": cfg["model"],
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": json.dumps(textbook_digest, ensure_ascii=False)},
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.72,
+                "max_tokens": 1100,
+            },
+            timeout=28,
+        )
+        if r.status_code == 200:
+            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            parsed = _extract_json_obj(raw)
+            if isinstance(parsed, dict):
+                master = str(parsed.get("comic_prompt") or "").strip()[:300] or default_master
+                by_page: dict[int, str] = {}
+                for item in (parsed.get("page_prompts") or []):
+                    if isinstance(item, dict) and item.get("visual_prompt"):
+                        try:
+                            pno = int(item.get("page") or 0)
+                            by_page[pno] = str(item["visual_prompt"]).strip()[:240]
+                        except Exception:
+                            pass
+                for idx, pg in enumerate(pages):
+                    pnum = int(pg.get("page") or (idx + 1))
+                    if pnum in by_page:
+                        pg["visual_prompt"] = by_page[pnum]
+                return master, pages
+        else:
+            log.warning("Stage 2 manga prompt derivation HTTP %s: %s", r.status_code, (r.text or "")[:200])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Stage 2 manga prompt derivation failed: %s", exc)
+    return default_master, pages
 
 
 def _llm_lesson(
     level_hint: int,
-    prev_level: int | None,
+    prev_lesson: dict[str, Any] | None,
     comic: dict[str, Any],
     story: dict[str, Any],
     art_style: str = "",
     advisor_prompt: str = "",
-) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
-    """Two-agent collaborative pipeline: Agent 1 plans authentic story + long-term PPT -> Agent 2 authors courseware."""
+) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str, str] | None:
+    """Two-stage pipeline:
+    1) AI Advisor decides topic & authors textbook + 3 quiz questions + 3 stock picks;
+    2) Prompt Director reads the finished textbook and derives the manga master prompt + per-page visuals.
+    """
     from .ai_agent import get_deepseek_config
 
     cfg = get_deepseek_config()
     if not cfg.get("enabled"):
         return None
-    plan = _agent1_plan_curriculum_story(
-        level_hint, prev_level, comic, story, cfg, art_style=art_style, advisor_prompt=advisor_prompt,
+    data = _stage1_advisor_author_textbook_and_quiz(
+        level_hint, prev_lesson, comic, story, cfg, art_style=art_style, advisor_prompt=advisor_prompt,
     )
-    return _agent2_author_courseware(
-        plan, comic, story, cfg, art_style=art_style, advisor_prompt=advisor_prompt,
+    if not data:
+        return None
+    lv = max(1, min(5, int(data.get("level") or level_hint)))
+    director_note = str(data.get("director_note") or "").strip()[:160]
+    title = str(data.get("title") or data.get("lesson_title") or "").strip() or LEVELS[lv - 1]["topic"]
+    pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
+    comic_prompt, pages = _stage2_derive_manga_prompts_from_textbook(
+        title, director_note, pages, cfg, art_style=art_style,
     )
+    raw_md = str(data.get("markdown") or "").strip()
+    if len(raw_md) >= 80 and "第一步" in raw_md:
+        md = raw_md
+    else:
+        md = _pages_to_markdown(title, str(comic.get("title") or ""), pages, director_note=director_note)
+    quiz_list = _normalize_quiz(data.get("questions"), lv, comic, story)
+    summary, recs = _normalize_recommendations(
+        data.get("recommendations"),
+        story.get("positions") or [],
+        raw_summary=str(data.get("portfolio_summary") or ""),
+    )
+    return lv, title, md, pages, quiz_list, summary, recs, director_note, comic_prompt
 
 
 def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str, Any] | None, level: int = 1) -> tuple[str, list[dict[str, Any]]]:
@@ -1690,7 +1738,7 @@ def generate_lesson_from_comic(
     advisor_prompt: str = "",
 ) -> dict[str, Any]:
     """Generate + persist a new personalised manga textbook lesson, its 5-question quiz, and 3 stock recommendations."""
-    from .comic_avatar import generate_classroom_comic_page
+    from .comic_avatar import generate_classroom_comic_page, resolve_art_style
 
     brief = get_generator_brief(db, username)
     brief_applies = bool(brief and brief.get("target") in ("lesson", "both"))
@@ -1703,6 +1751,7 @@ def generate_lesson_from_comic(
         advisor_prompt
         or (brief["prompt_text"] if brief_applies else "")
     ).strip()[:800]
+    _, style_label = resolve_art_style(clean_art_style)
 
     prev = get_latest_lesson(db, username)
     prev_level = prev["level"] if prev else None
@@ -1710,10 +1759,10 @@ def generate_lesson_from_comic(
     positions = story.get("positions") or []
 
     res = _llm_lesson(
-        hint, prev_level, comic, story, art_style=clean_art_style, advisor_prompt=clean_advisor_prompt,
+        hint, prev, comic, story, art_style=clean_art_style, advisor_prompt=clean_advisor_prompt,
     )
     if res:
-        level, title, md, pages, quiz_list, summary, recs, director_note = res
+        level, title, md, pages, quiz_list, summary, recs, director_note, comic_prompt = res
     else:
         level = hint
         plan = _fallback_director_plan(level, comic, story)
@@ -1722,6 +1771,7 @@ def generate_lesson_from_comic(
         pages = _fallback_lesson_pages(level, comic, story)
         quiz_list = _fallback_quiz(level, comic, story)
         summary, recs = _fallback_recommendations(positions)
+        comic_prompt = _default_comic_prompt_from_textbook(title, pages, style_label=style_label)
 
     # Render page 1 illustration immediately using its real-life story (or ppt) scene_mode and custom art_style
     if pages and not pages[0].get("image_url"):
@@ -1743,7 +1793,18 @@ def generate_lesson_from_comic(
         db, username, level, title, md, str(comic.get("title") or ""), quiz_list, pages,
         director_note=director_note,
         art_style=clean_art_style,
+        comic_prompt=comic_prompt,
     )
+    # Sync textbook-derived comic prompt so subsequent comic strip generation can reuse it seamlessly
+    if comic_prompt and not (brief and brief.get("target") == "both"):
+        save_generator_brief(
+            db,
+            username,
+            prompt_text=comic_prompt,
+            target="comic",
+            art_style=clean_art_style,
+            suggestions=director_note,
+        )
     save_recommendations(
         db,
         username,
