@@ -536,6 +536,7 @@ async function viewUserPortfolio(username) {
 // ---------------------------------------------------------------- tabs / wiring
 function showTab(name) {
   document.body.classList.toggle("learn-wide-mode", name === "learn");
+  if (name !== "learn") document.body.classList.remove("learn-show-ai");
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
   $("#tab-trade").classList.toggle("hidden", name !== "trade");
   const learn = $("#tab-learn");
@@ -691,6 +692,15 @@ async function sendTradeAiMessage(text) {
         loadLearnTab();
       }
     }
+    if (res.generator_brief) {
+      if (res.generator_brief.art_style && typeof window.setSimArtStyle === "function") {
+        window.setSimArtStyle(res.generator_brief.art_style);
+      }
+      renderComicBriefPreview(res.generator_brief);
+      if (typeof window.onGeneratorBriefUpdated === "function") {
+        window.onGeneratorBriefUpdated(res.generator_brief, !!res.lesson_triggered);
+      }
+    }
     if (res.avatar_url) {
       tradeAiCtrl.setAvatarUrl(res.avatar_url, res.avatar_label, res.avatar_gender);
       tradeAiCtrl.speak(reply, res.is_risk_warning ? "warning" : "speaking");
@@ -749,11 +759,35 @@ function wireAiCompanion() {
     }
   }).catch(() => {});
   btn.addEventListener("click", () => {
+    if (document.body.classList.contains("learn-wide-mode")) {
+      const shown = document.body.classList.toggle("learn-show-ai");
+      if (shown) {
+        aiCompanionOn = true;
+        localStorage.setItem("simAiOpen", "1");
+        applyAiCompanionUi();
+      } else if (tradeAiCtrl) {
+        tradeAiCtrl.stopSpeak();
+      }
+      return;
+    }
     aiCompanionOn = !aiCompanionOn;
     localStorage.setItem("simAiOpen", aiCompanionOn ? "1" : "0");
     if (!aiCompanionOn && tradeAiCtrl) tradeAiCtrl.stopSpeak();
     applyAiCompanionUi();
   });
+  window.openAdvisorForTextbook = (promptMsg) => {
+    aiCompanionOn = true;
+    localStorage.setItem("simAiOpen", "1");
+    if (document.body.classList.contains("learn-wide-mode")) {
+      document.body.classList.add("learn-show-ai");
+    }
+    applyAiCompanionUi();
+    if (promptMsg) {
+      sendTradeAiMessage(promptMsg);
+    } else if ($("#tradeAiInput")) {
+      $("#tradeAiInput").focus();
+    }
+  };
   if ($("#aiFsTopBtn")) $("#aiFsTopBtn").addEventListener("click", () => setAiFullscreen(!aiFullscreenOn));
   if ($("#tradeAiFsBtn")) $("#tradeAiFsBtn").addEventListener("click", () => setAiFullscreen(true));
   if ($("#fsExitBtn")) $("#fsExitBtn").addEventListener("click", () => setAiFullscreen(false));
@@ -916,6 +950,41 @@ function wireAiCompanion() {
     }
   }
 
+  function renderComicBriefPreview(brief) {
+    const box = $("#comicBriefPreview");
+    if (!box) return;
+    if (!brief || !brief.prompt_text || (brief.target !== "comic" && brief.target !== "both")) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML =
+      `<span>🧠 <b>AI 顧問提示詞已生效：</b>${esc(brief.prompt_text)}</span>` +
+      `<button type="button" class="btn ghost small" id="comicClearBriefBtn">✕ 清除提示詞</button>`;
+    const clr = $("#comicClearBriefBtn");
+    if (clr) {
+      clr.onclick = async () => {
+        try {
+          await api("/api/me/ai-generator-brief", {method: "POST", body: {prompt_text: "", target: "both", art_style: "", suggestions: ""}});
+          renderComicBriefPreview(null);
+          if (typeof window.onGeneratorBriefUpdated === "function") window.onGeneratorBriefUpdated(null, false);
+        } catch {}
+      };
+    }
+  }
+
+  async function refreshComicBriefBanner() {
+    try {
+      const d = await api("/api/me/ai-generator-brief");
+      renderComicBriefPreview(d && d.brief);
+      return d && d.brief;
+    } catch {
+      renderComicBriefPreview(null);
+      return null;
+    }
+  }
+
   function openSavedComicInModal(data) {
     const modal = $("#comicStripModal");
     const nav = $("#comicNavBar");
@@ -924,6 +993,7 @@ function wireAiCompanion() {
     if (!modal || !data) return;
     modal.classList.remove("hidden");
     if (typeof window.syncSimArtStyleUi === "function") window.syncSimArtStyleUi();
+    refreshComicBriefBanner();
     comicBook.comicId = data.id || data.comic_id || null;
     comicBook.artStyle = data.art_style || "";
     comicBook.panels = data.panels || [];
@@ -944,6 +1014,7 @@ function wireAiCompanion() {
     if (!modal || !body) return;
     modal.classList.remove("hidden");
     if (typeof window.syncSimArtStyleUi === "function") window.syncSimArtStyleUi();
+    refreshComicBriefBanner();
     if (nav) nav.classList.add("hidden");
     const chosenStyle = curArtStyle();
     const styleName = chosenStyle || "新海誠（預設）";

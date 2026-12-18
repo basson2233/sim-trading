@@ -649,6 +649,48 @@ OPENAI_TRADING_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_user_textbook",
+            "description": "讀取用戶當前最新的 AI 專屬漫畫教材（等級、標題、各頁劇情與 PPT 內容、小測成績與錯題）、最新投資漫畫以及目前寫給生成 AI 的提示詞。當用戶讓你看教材、點評教材、給生成建議或寫提示詞給生成 AI 時務必先調用！",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_generator_prompt",
+            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），可選指定畫風（art_style）及是否立刻觸發重新生成（trigger_now）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["lesson", "comic", "both"],
+                        "description": "提示詞適用對象：lesson（AI 漫畫教材）、comic（投資漫畫）或 both（兩者皆用，預設 both）",
+                    },
+                    "prompt_text": {
+                        "type": "string",
+                        "description": "寫給生成 AI 的明確創作指令（例如：重点剖析我高仓位科技股回调风险，改用侦探破案剧情与地铁/天台取景，PPT 对比跨行业与标普500波动）",
+                    },
+                    "suggestions": {
+                        "type": "string",
+                        "description": "對目前教材或漫畫的簡短診斷與改進建議（1~2 句，給用戶看的點評）",
+                    },
+                    "art_style": {
+                        "type": "string",
+                        "description": "可選指定畫風（留空不改變現有畫風，如：吉卜力水彩、賽博朋克、熱血黑白日漫）",
+                    },
+                    "trigger_now": {
+                        "type": "boolean",
+                        "description": "若用戶明確要求「現在立刻照這個重新生成教材」，設為 true，否則預設 false",
+                    },
+                },
+                "required": ["prompt_text"],
+            },
+        },
+    },
 ]
 
 OPENAI_REGISTER_TOOLS = [
@@ -711,6 +753,48 @@ OPENAI_REGISTER_TOOLS = [
                 "properties": {
                     "style_prompt": {"type": "string", "description": "用戶想要的漫畫風格或角色描述，例如：賽博朋克夜維港女顧問、陽光男顧問、熱血港漫馬尾導師"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_user_textbook",
+            "description": "讀取用戶當前最新的 AI 專屬漫畫教材（等級、標題、各頁劇情與 PPT 內容、小測成績與錯題）、最新投資漫畫以及目前寫給生成 AI 的提示詞。當用戶讓你看教材、點評教材、給生成建議或寫提示詞給生成 AI 時務必先調用！",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_generator_prompt",
+            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），可選指定畫風（art_style）及是否立刻觸發重新生成（trigger_now）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["lesson", "comic", "both"],
+                        "description": "提示詞適用對象：lesson（AI 漫畫教材）、comic（投資漫畫）或 both（兩者皆用，預設 both）",
+                    },
+                    "prompt_text": {
+                        "type": "string",
+                        "description": "寫給生成 AI 的明確創作指令（例如：重点剖析我高仓位科技股回调风险，改用侦探破案剧情与地铁/天台取景，PPT 对比跨行业与标普500波动）",
+                    },
+                    "suggestions": {
+                        "type": "string",
+                        "description": "對目前教材或漫畫的簡短診斷與改進建議（1~2 句，給用戶看的點評）",
+                    },
+                    "art_style": {
+                        "type": "string",
+                        "description": "可選指定畫風（留空不改變現有畫風，如：吉卜力水彩、賽博朋克、熱血黑白日漫）",
+                    },
+                    "trigger_now": {
+                        "type": "boolean",
+                        "description": "若用戶明確要求「現在立刻照這個重新生成教材」，設為 true，否則預設 false",
+                    },
+                },
+                "required": ["prompt_text"],
             },
         },
     },
@@ -853,6 +937,48 @@ def _execute_tool(
         from .comic_avatar import generate_comic_avatar
         style_prompt = str(args.get("style_prompt") or "").strip()
         return generate_comic_avatar(style_prompt=style_prompt), False
+
+    if name == "inspect_user_textbook" and engine and username:
+        from .ai_lessons import get_textbook_inspection_bundle
+        return get_textbook_inspection_bundle(engine.db, username), False
+
+    if name == "submit_generator_prompt" and engine and username:
+        from .ai_lessons import save_generator_brief, schedule_lesson_generation
+        from .mcp_server import build_user_story_context
+
+        target = str(args.get("target") or "both").strip().lower()
+        prompt_text = str(args.get("prompt_text") or "").strip()
+        suggestions = str(args.get("suggestions") or "").strip()
+        art_style = str(args.get("art_style") or "").strip()
+        if not prompt_text:
+            return {"ok": False, "error": "prompt_text 不可為空"}, False
+
+        saved = save_generator_brief(
+            engine.db,
+            username,
+            prompt_text=prompt_text,
+            target=target,
+            art_style=art_style,
+            suggestions=suggestions,
+        )
+        triggered = False
+        if bool(args.get("trigger_now")) and target in ("lesson", "both"):
+            story = build_user_story_context(engine, username, 10)
+            schedule_lesson_generation(
+                engine.db,
+                username,
+                {},
+                story,
+                art_style=art_style,
+                advisor_prompt=prompt_text,
+            )
+            triggered = True
+        return {
+            "ok": True,
+            "brief": saved,
+            "lesson_triggered": triggered,
+            "message": "已寫好生成 AI 專屬提示詞" + ("並啟動後台重新生成教材" if triggered else "，下次點擊生成漫畫/教材會自動套用"),
+        }, False
 
     if name == "get_stock_quote":
         raw_sym = str(args.get("symbol") or "AAPL").strip().upper()
@@ -1450,6 +1576,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         portfolio_updated = False
         avatar_box: dict[str, str] = {}
         card_box: list[dict[str, str]] = []
+        brief_box: dict[str, Any] = {}
 
         def _ds_exec(fn_name: str, fn_args: dict) -> dict:
             nonlocal portfolio_updated
@@ -1460,6 +1587,20 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 avatar_box["avatar_url"] = out["avatar_url"]
                 avatar_box["avatar_label"] = out.get("style_label", "")
                 avatar_box["avatar_gender"] = out.get("gender", "female")
+            elif fn_name == "inspect_user_textbook" and isinstance(out, dict):
+                les = out.get("lesson") or {}
+                card_box.append({
+                    "title": "📖 已讀取當前教材",
+                    "value": f"Lv.{les.get('level', 1)} · {str(les.get('title') or '暫無教材')[:20]}" if les else "目前暫無 AI 教材",
+                })
+            elif fn_name == "submit_generator_prompt" and isinstance(out, dict) and out.get("ok"):
+                brief_box["brief"] = out.get("brief")
+                brief_box["lesson_triggered"] = bool(out.get("lesson_triggered"))
+                b = out.get("brief") or {}
+                card_box.append({
+                    "title": "🧠 已寫好生成 AI 提示詞",
+                    "value": str(b.get("prompt_text") or "")[:36],
+                })
             elif fn_name == "get_stock_quote" and isinstance(out, dict) and out.get("ok"):
                 q = out.get("quote") or {}
                 card_box.append({
@@ -1498,6 +1639,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             "像真人边思考边聊天一样，把回复分成 2~3 段简短自然的话（每段 10~24 字，不要 AI 套话，不要 Markdown），"
             "第 1 段是自然思考/查看数据的口吻，第 2 段讲实战结果或行情，必要时第 3 段顺口提醒风控或问下一步。每段配不同动作/道具/背景的简短英文漫画分镜！\n"
             "买卖股票、清仓、查/取消未成交挂单（get_pending_orders / cancel_pending_orders）、查股价、查大盘、查持仓务必直接调用对应工具；问新闻务必先调用 get_stock_news（严禁编造）。"
+            "查看用户当前教材与漫画并给改进建议、写专属提示词交给生成 AI 时，务必调用 inspect_user_textbook 与 submit_generator_prompt！"
             "若单只高波动股仓位 > 50%，顺口用一句短话提醒分散风险。\n"
             "严格按以下格式输出：\n"
             "[BEAT: 第一段标准普通话短话 | SCENE: short English anime scene 1]\n"
@@ -1542,6 +1684,9 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 out_chat["avatar_url"] = avatar_box["avatar_url"]
                 out_chat["avatar_label"] = avatar_box["avatar_label"]
                 out_chat["avatar_gender"] = avatar_box["avatar_gender"]
+            if brief_box.get("brief"):
+                out_chat["generator_brief"] = brief_box["brief"]
+                out_chat["lesson_triggered"] = bool(brief_box.get("lesson_triggered"))
             return out_chat
 
     # 0b. Try Google Cloud Vertex AI Gemini first (24/7 always-on on Cloud Run)
@@ -1697,6 +1842,60 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             "portfolio_updated": False,
             "ai_mode": "local-fallback",
             "tools_used": ["get_pending_orders"],
+        }
+
+    has_textbook_word = any(k in lower for k in ("教材", "课文", "課文", "讲义", "講義", "课程", "課程"))
+    has_inspect_intent = any(k in lower for k in ("看", "评", "評", "建议", "建議", "怎么", "怎麼", "如何", "检查", "檢查", "分析", "诊断", "診斷", "优化", "優化"))
+    has_prompt_write_intent = any(k in lower for k in ("提示词", "提示詞", "prompt", "写", "寫", "指令", "重生成", "重新生成"))
+
+    if has_textbook_word and (has_inspect_intent or has_prompt_write_intent):
+        from .ai_lessons import get_textbook_inspection_bundle, save_generator_brief
+        bundle = get_textbook_inspection_bundle(engine.db, username)
+        les = bundle.get("lesson")
+        held_list = [p["symbol"] for p in positions_before if float(p.get("qty") or 0) > 0][:3]
+        syms_str = "、".join(held_list) if held_list else "宽基 ETF 与跨行业龙头"
+        if les:
+            qsum = les.get("quiz_summary") or {}
+            wrong = qsum.get("wrong_stems") or []
+            sugg = (
+                f"当前《{les['title']}》（Lv.{les['level']}）偏重理论"
+                + (f"，小测错题涉及「{wrong[0][:18]}」；" if wrong else "；")
+                + f"建议结合你持有的 {syms_str}，改用生活场景对比回撤与长期复利，减少讲台说教。"
+            )
+            draft_prompt = (
+                f"请围绕用户真实持仓（{syms_str}）升级 Lv.{les['level']} 教材："
+                + (f"重点攻克小测薄弱点（{wrong[0][:30]}），" if wrong else "重点对比单一板块波动与跨行业分散，")
+                + "用生活化比喻（如双线对比或压力测试）和两页数据直观的 PPT 讲透长期复利纪律。"
+            )
+        else:
+            sugg = f"你目前还没有生成专属 AI 教材，建议围绕 {syms_str} 从 Lv.1 实战情景起步，搭配生活比喻和直观 PPT。"
+            draft_prompt = f"围绕用户持仓（{syms_str}）创作轻松生活向实战故事，先用奶茶点单类比仓位管理，再用两页 PPT 讲清分散配置与复利。"
+
+        if has_prompt_write_intent:
+            saved_brief = save_generator_brief(
+                engine.db,
+                username,
+                prompt_text=draft_prompt,
+                target="both",
+                suggestions=sugg,
+            )
+            return {
+                "reply": f"我看完你的教材啦！{sugg} 我已帮生成 AI 写好专属提示词，点击「按此提示词生成」就能照着升级下一版。",
+                "action": "analyzing",
+                "is_risk_warning": False,
+                "portfolio_updated": False,
+                "ai_mode": "local-fallback",
+                "tools_used": ["inspect_user_textbook", "submit_generator_prompt"],
+                "generator_brief": saved_brief,
+                "lesson_triggered": False,
+            }
+        return {
+            "reply": f"我看过你的教材了：{sugg} 需要我直接把这段建议写成提示词交给生成 AI 吗？",
+            "action": "analyzing",
+            "is_risk_warning": False,
+            "portfolio_updated": False,
+            "ai_mode": "local-fallback",
+            "tools_used": ["inspect_user_textbook"],
         }
 
     has_sell_intent = any(k in lower for k in ("賣", "卖", "清倉", "清仓", "拋", "抛", "減倉", "减仓", "平倉", "平仓", "sell"))
@@ -1869,13 +2068,15 @@ def generate_educational_comic_strip(
     story_context: dict[str, Any],
     gender: str = "female",
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> dict[str, Any]:
-    """Turn the user's latest 10 AI conversations into a varied, custom-styled educational comic strip."""
+    """Turn the user's latest 10 AI conversations (and optional advisor prompt) into a varied comic strip."""
     from .ai_lessons import normalize_page_bubbles
     from .cloud_store import group_recent_chat_turns
     from .comic_avatar import generate_comic_strip_images, resolve_art_style
 
     clean_art_style = (art_style or "").strip()[:80]
+    clean_advisor_prompt = (advisor_prompt or "").strip()[:800]
     _, style_label = resolve_art_style(clean_art_style)
     rng = secrets.SystemRandom()
 
@@ -1970,6 +2171,7 @@ def generate_educational_comic_strip(
             {
                 "username": username,
                 "art_style": style_label,
+                "advisor_prompt_directive": clean_advisor_prompt,
                 "narrative_structure_seed": picked_structure,
                 "suggested_locations": picked_locs,
                 "suggested_camera_actions": picked_actions,
@@ -1991,6 +2193,7 @@ def generate_educational_comic_strip(
                             "role": "system",
                             "content": (
                                 f"你是富有创意的金融漫画编剧（当前用户选择画风：{style_label}）。全程使用标准普通话（简体中文，不要粤语）。\n"
+                                "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须在严格遵守最近 10 次对话的前提下，优先采纳其中的剧情方向、重点拆解角度与风格节奏！\n"
                                 f"【本次随机创意引擎指定（务必打破常规！）】：\n"
                                 f"- 本篇强制采用的叙事结构：{picked_structure}\n"
                                 f"- 本篇推荐取景地点池（请穿插使用不同地点，绝不要千篇一律站在教室讲台与黑板前！）：{'、'.join(picked_locs)}\n"

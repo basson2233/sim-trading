@@ -16,6 +16,7 @@ const CURRICULUM = {
   aiRecs: null,      // portfolio-based 3-pick-1 stock recommendations
   aiQuizRetry: false,
   quizHints: {},
+  generatorBrief: null,
   pane: "lesson",
   lastSubmit: null,
   fromApi: false,
@@ -454,6 +455,27 @@ function renderLessonMangaPage(idx, flipDir) {
   syncLessonReadBtn();
 }
 
+function renderGeneratorBriefBox() {
+  const b = CURRICULUM.generatorBrief;
+  if (!b || (!b.prompt_text && !b.suggestions)) return "";
+  const targetLabel = b.target === "lesson" ? "僅教材" : (b.target === "comic" ? "僅投資漫畫" : "教材 ＋ 投資漫畫");
+  return (
+    `<div id="advisorBriefBox" class="advisor-brief-box">` +
+      `<div class="advisor-brief-head">` +
+        `<span>🧠 Evelyn 給生成 AI 的提示詞指令（${esc(targetLabel)}）</span>` +
+        `<button type="button" class="btn ghost small" id="briefAskAgainBtn">💬 請顧問再修改</button>` +
+      `</div>` +
+      (b.suggestions ? `<div class="advisor-brief-sugg">💡 <b>顧問診斷建議：</b>${esc(b.suggestions)}</div>` : "") +
+      `<textarea id="briefPromptInput" class="advisor-brief-textarea" maxlength="800" placeholder="生成 AI 將優先按這段提示詞創作…">${esc(b.prompt_text || "")}</textarea>` +
+      `<div class="advisor-brief-actions">` +
+        `<button type="button" class="btn primary small" id="briefApplyGenBtn">✨ 按此提示詞重新生成教材</button>` +
+        `<button type="button" class="btn ghost small" id="briefSaveBtn">💾 保存修改</button>` +
+        `<button type="button" class="btn ghost small" id="briefClearBtn">✕ 清除</button>` +
+      `</div>` +
+    `</div>`
+  );
+}
+
 function paintAiLessonView(ai, levels, generating) {
   CURRICULUM.displayTitle = "AI 專屬教材";
   $("#learnTitle").textContent = CURRICULUM.displayTitle;
@@ -472,10 +494,12 @@ function paintAiLessonView(ai, levels, generating) {
   const actions =
     `<div class="lv-actions">` +
       `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成漫畫教材" : "生成我的專屬漫畫教材"}</button>` +
+      `<button type="button" class="btn ghost small" id="aiAdvisorReviewBtn">🧠 讓 AI 顧問看教材＆寫提示詞</button>` +
       `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
       `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
       `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
-    `</div>`;
+    `</div>` +
+    renderGeneratorBriefBox();
 
   const pages = Array.isArray(ai.pages) && ai.pages.length ? ai.pages : [];
   lessonBook.lessonId = ai.id;
@@ -581,6 +605,92 @@ function wireLessonActionButtons() {
   if (libBtn && typeof window.openAiLibraryModal === "function") {
     libBtn.addEventListener("click", () => window.openAiLibraryModal("lesson"));
   }
+  const revBtn = $("#aiAdvisorReviewBtn");
+  if (revBtn) {
+    revBtn.addEventListener("click", () => {
+      if (typeof window.openAdvisorForTextbook === "function") {
+        window.openAdvisorForTextbook("帮我看看我现在的教材内容和小测情况，给出改进建议，并帮我写一段更精彩的提示词交给负责生成教材的 AI！");
+      }
+    });
+  }
+  const briefAskAgain = $("#briefAskAgainBtn");
+  if (briefAskAgain) {
+    briefAskAgain.addEventListener("click", () => {
+      if (typeof window.openAdvisorForTextbook === "function") {
+        window.openAdvisorForTextbook();
+      }
+    });
+  }
+  const briefSaveBtn = $("#briefSaveBtn");
+  if (briefSaveBtn) {
+    briefSaveBtn.addEventListener("click", async () => {
+      const inp = $("#briefPromptInput");
+      const txt = inp ? inp.value.trim() : "";
+      const cur = CURRICULUM.generatorBrief || {};
+      try {
+        const res = await api("/api/me/ai-generator-brief", {
+          method: "POST",
+          body: {
+            prompt_text: txt,
+            target: cur.target || "both",
+            art_style: curLessonArtStyle() || cur.art_style || "",
+            suggestions: cur.suggestions || "",
+          },
+        });
+        CURRICULUM.generatorBrief = res && res.brief ? res.brief : null;
+        toast("已保存提示詞給生成 AI！");
+        if (!CURRICULUM.generatorBrief) await renderLesson();
+      } catch (e) { toast(e.message || "保存失敗"); }
+    });
+  }
+  const briefClearBtn = $("#briefClearBtn");
+  if (briefClearBtn) {
+    briefClearBtn.addEventListener("click", async () => {
+      try {
+        await api("/api/me/ai-generator-brief", {
+          method: "POST",
+          body: { prompt_text: "", target: "both", art_style: "", suggestions: "" },
+        });
+        CURRICULUM.generatorBrief = null;
+        await renderLesson();
+      } catch (e) { toast(e.message || "清除失敗"); }
+    });
+  }
+  const briefApplyGenBtn = $("#briefApplyGenBtn");
+  if (briefApplyGenBtn) {
+    briefApplyGenBtn.addEventListener("click", async () => {
+      const inp = $("#briefPromptInput");
+      const promptTxt = inp ? inp.value.trim() : "";
+      const cur = CURRICULUM.generatorBrief || {};
+      stopLessonVoice();
+      briefApplyGenBtn.disabled = true;
+      briefApplyGenBtn.textContent = "⏳ 照提示詞重新生成中（約 25 秒）…";
+      CURRICULUM.aiQuizRetry = false;
+      lessonBook.isHistorical = false;
+      try {
+        await api("/api/me/ai-generator-brief", {
+          method: "POST",
+          body: {
+            prompt_text: promptTxt,
+            target: cur.target || "both",
+            art_style: curLessonArtStyle() || cur.art_style || "",
+            suggestions: cur.suggestions || "",
+          },
+        });
+        const res = await api("/api/me/ai-lesson/generate", {
+          method: "POST",
+          body: { art_style: curLessonArtStyle(), advisor_prompt: promptTxt },
+        });
+        if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
+        if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+        if (res && res.generator_brief !== undefined) CURRICULUM.generatorBrief = res.generator_brief;
+      } catch (e) { toast(e.message || "生成失敗"); }
+      await renderLesson();
+      renderMcForm();
+      updateSideSummary();
+      if (CURRICULUM.pane === "status") renderCompliancePanel();
+    });
+  }
   const btn = $("#aiLessonGenBtn");
   if (btn) {
     btn.addEventListener("click", async () => {
@@ -618,6 +728,14 @@ window.openSavedAiLesson = (lessonObj) => {
   updateSideSummary();
 };
 
+window.onGeneratorBriefUpdated = (brief, triggered) => {
+  CURRICULUM.generatorBrief = brief || null;
+  if (triggered) CURRICULUM._wasGenerating = true;
+  if ($("#tab-learn") && !$("#tab-learn").classList.contains("hidden")) {
+    renderLesson().then(() => renderMcForm());
+  }
+};
+
 window.onAiLibraryDeleted = (kind, itemId) => {
   if (kind === "lesson" && CURRICULUM.aiLesson && CURRICULUM.aiLesson.id === itemId) {
     lessonBook.isHistorical = false;
@@ -648,6 +766,7 @@ async function renderLesson() {
   const generating = !!(data && data.generating);
   CURRICULUM.aiLevels = levels;
   CURRICULUM.aiLesson = ai || null;
+  if (data && data.generator_brief !== undefined) CURRICULUM.generatorBrief = data.generator_brief;
   lessonBook.latestId = ai ? ai.id : null;
   lessonBook.isHistorical = false;
   if (data && data.recommendations) CURRICULUM.aiRecs = data.recommendations;
@@ -665,10 +784,12 @@ async function renderLesson() {
     const actions =
       `<div class="lv-actions">` +
         `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 生成我的專屬漫畫教材</button>` +
+        `<button type="button" class="btn ghost small" id="aiAdvisorReviewBtn">🧠 讓 AI 顧問看教材＆寫提示詞</button>` +
         `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
         `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
         `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
-      `</div>`;
+      `</div>` +
+      renderGeneratorBriefBox();
     const intro = levels.length
       ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 生成漫畫課本、配套小測與 3 隻推薦選股。</div>`
       : "";

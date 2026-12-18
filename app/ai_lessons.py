@@ -114,6 +114,153 @@ def ensure_lesson_schema(db: Any) -> None:
         "recs_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
     )
 
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS ai_generator_briefs ("
+        "username TEXT PRIMARY KEY, target TEXT NOT NULL DEFAULT 'both', "
+        "prompt_text TEXT NOT NULL DEFAULT '', art_style TEXT DEFAULT '', "
+        "suggestions TEXT DEFAULT '', updated_at TEXT NOT NULL)"
+    )
+
+
+def get_generator_brief(db: Any, username: str) -> dict[str, Any] | None:
+    """Return the active advisor-written prompt brief for the Generator AI, if any."""
+    ensure_lesson_schema(db)
+    row = db.execute(
+        "SELECT target, prompt_text, art_style, suggestions, updated_at FROM ai_generator_briefs WHERE username = ?",
+        (username,),
+    ).fetchone()
+    if not row:
+        return None
+    target, prompt_text, art_style, suggestions, updated_at = row[0], row[1] or "", row[2] or "", row[3] or "", row[4] or ""
+    if not (prompt_text or art_style or suggestions):
+        return None
+    return {
+        "target": target if target in ("lesson", "comic", "both") else "both",
+        "prompt_text": prompt_text,
+        "art_style": art_style,
+        "suggestions": suggestions,
+        "updated_at": updated_at,
+    }
+
+
+def save_generator_brief(
+    db: Any,
+    username: str,
+    *,
+    prompt_text: str = "",
+    target: str = "both",
+    art_style: str = "",
+    suggestions: str = "",
+) -> dict[str, Any] | None:
+    """Persist (or clear when empty) the AI advisor's prompt directive & suggestions for the Generator AI."""
+    ensure_lesson_schema(db)
+    clean_target = (target or "both").strip().lower()
+    if clean_target not in ("lesson", "comic", "both"):
+        clean_target = "both"
+    clean_prompt = (prompt_text or "").strip()[:800]
+    clean_style = (art_style or "").strip()[:80]
+    clean_sugg = (suggestions or "").strip()[:400]
+    if not (clean_prompt or clean_style or clean_sugg):
+        db.execute("DELETE FROM ai_generator_briefs WHERE username = ?", (username,))
+        return None
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "INSERT OR REPLACE INTO ai_generator_briefs(username, target, prompt_text, art_style, suggestions, updated_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (username, clean_target, clean_prompt, clean_style, clean_sugg, now),
+    )
+    return {
+        "target": clean_target,
+        "prompt_text": clean_prompt,
+        "art_style": clean_style,
+        "suggestions": clean_sugg,
+        "updated_at": now,
+    }
+
+
+def get_textbook_inspection_bundle(db: Any, username: str) -> dict[str, Any]:
+    """Return a concise structured snapshot of the user's current AI textbook, latest comic, quiz results, and generator brief."""
+    ensure_lesson_schema(db)
+    lesson = get_latest_lesson(db, username)
+    lesson_view: dict[str, Any] | None = None
+    if lesson:
+        pages_view = []
+        for pg in lesson.get("pages") or []:
+            if not isinstance(pg, dict):
+                continue
+            item: dict[str, Any] = {
+                "page": pg.get("page"),
+                "mode": pg.get("mode"),
+                "location": pg.get("location") or "",
+                "title": pg.get("title") or "",
+                "dialogue": pg.get("dialogue") or "",
+                "key_point": pg.get("key_point") or "",
+            }
+            if isinstance(pg.get("ppt_slide"), dict):
+                item["ppt_slide_title"] = pg["ppt_slide"].get("slide_title") or ""
+                item["ppt_bullets"] = pg["ppt_slide"].get("bullets") or []
+            pages_view.append(item)
+
+        quiz = lesson.get("quiz") or {}
+        q_map = {str(q.get("id")): q.get("stem", "") for q in (quiz.get("questions") or []) if isinstance(q, dict)}
+        att = quiz.get("attempt") if isinstance(quiz.get("attempt"), dict) else None
+        wrong_stems: list[str] = []
+        if att and isinstance(att.get("details"), list):
+            for d in att["details"]:
+                if isinstance(d, dict) and not d.get("correct"):
+                    stem = q_map.get(str(d.get("id") or ""))
+                    if stem:
+                        wrong_stems.append(stem[:80])
+
+        lesson_view = {
+            "id": lesson.get("id"),
+            "level": lesson.get("level"),
+            "level_name": lesson.get("level_name"),
+            "level_topic": lesson.get("level_topic"),
+            "title": lesson.get("title"),
+            "comic_title": lesson.get("comic_title") or "",
+            "art_style": lesson.get("art_style") or "",
+            "director_note": lesson.get("director_note") or "",
+            "created_at": lesson.get("created_at") or "",
+            "pages": pages_view,
+            "quiz_summary": {
+                "total": quiz.get("total") or len(q_map),
+                "attempted": bool(att),
+                "score": att.get("score") if att else None,
+                "passed": bool(att.get("passed")) if att else False,
+                "wrong_stems": wrong_stems,
+            },
+        }
+
+    comic_row = db.execute(
+        "SELECT id, title, lesson_tip, panels_json, created_at, art_style FROM ai_comics "
+        "WHERE username = ? ORDER BY id DESC LIMIT 1",
+        (username,),
+    ).fetchone()
+    latest_comic: dict[str, Any] | None = None
+    if comic_row:
+        try:
+            c_panels = json.loads(comic_row[3] or "[]")
+        except Exception:  # noqa: BLE001
+            c_panels = []
+        latest_comic = {
+            "id": comic_row[0],
+            "title": comic_row[1] or "",
+            "lesson": comic_row[2] or "",
+            "art_style": comic_row[5] or "",
+            "page_count": len(c_panels),
+            "panel_titles": [str(p.get("title") or "") for p in c_panels[:8] if isinstance(p, dict)],
+            "created_at": comic_row[4] or "",
+        }
+
+    return {
+        "ok": True,
+        "has_lesson": bool(lesson_view),
+        "lesson": lesson_view,
+        "latest_comic": latest_comic,
+        "active_generator_brief": get_generator_brief(db, username),
+    }
+
 
 def persist_avatar_token(db: Any, image_url: str, max_blobs: int = 120) -> None:
     """Persist cached generated manga image bytes to SQLite so historical pages remain viewable."""
@@ -1272,6 +1419,7 @@ def _agent1_plan_curriculum_story(
     story: dict[str, Any],
     cfg: dict[str, Any],
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> dict[str, Any]:
     """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a varied story + PPT outline."""
     from .cloud_store import group_recent_chat_turns
@@ -1279,6 +1427,7 @@ def _agent1_plan_curriculum_story(
 
     rng = secrets.SystemRandom()
     _, style_label = resolve_art_style(art_style)
+    clean_advisor_prompt = (advisor_prompt or "").strip()[:800]
     picked_story_locs = rng.sample(_STORY_LOCATIONS, 3)
     ppt_venue = rng.choice(_PPT_VENUES)
     ppt_slots = rng.choice(_PPT_SLOT_PAIRS)
@@ -1300,6 +1449,7 @@ def _agent1_plan_curriculum_story(
             "previous_level": prev_level,
             "suggested_level": level_hint,
             "art_style": style_label,
+            "advisor_prompt_directive": clean_advisor_prompt,
             "random_story_locations": picked_story_locs,
             "random_ppt_venue": ppt_venue,
             "random_ppt_pages": list(ppt_slots),
@@ -1317,6 +1467,7 @@ def _agent1_plan_curriculum_story(
     system = (
         f"你是【Agent 1：投资课程总策划与生活剧情导演】（本课画风：{style_label}）。你的任务不是直接写正文，而是先冷静思考用户的真实盲点，"
         "然后规划一份「新鲜不重复的真实生活剧情 + 长期投资概念 PPT」混合教学蓝图给下一个编剧 Agent。全程使用标准普通话（简体中文，不要粤语）。\n"
+        "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须优先严格遵循其中指定的教学重点、剧情要求、场景/节奏与避坑方向来策划本课！\n"
         f"课程 5 级体系：{levels_desc}\n"
         "思考要求：\n"
         "1. 结合用户真实持仓/买卖/对话与漫画，确定最合适的等级 level（一般等于 previous_level 或升 1 级，绝不跳级）。\n"
@@ -1366,11 +1517,13 @@ def _agent2_author_courseware(
     story: dict[str, Any],
     cfg: dict[str, Any],
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
     """Agent 2 (剧情漫画编剧与长期投资 PPT 制作 Agent): turns Agent 1's blueprint into varied pages, quiz & 3 picks."""
     from .comic_avatar import resolve_art_style
 
     _, style_label = resolve_art_style(art_style)
+    clean_advisor_prompt = (advisor_prompt or "").strip()[:800]
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
     candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
@@ -1381,6 +1534,7 @@ def _agent2_author_courseware(
         {
             "director_plan": plan,
             "art_style": style_label,
+            "advisor_prompt_directive": clean_advisor_prompt,
             "comic": {
                 "title": comic.get("title"),
                 "lesson": comic.get("lesson"),
@@ -1396,6 +1550,7 @@ def _agent2_author_courseware(
     )
     system = (
         f"你是【Agent 2：真实生活剧情漫画编剧（当前画风：{style_label}）+ 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
+        "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须优先严格遵循其中指定的教学重点、剧情要求、场景/节奏与避坑方向来编写本课漫画与 PPT！\n"
         "请严格按照 director_plan 中的策划蓝图(outline)创作最终教材：\n"
         "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles(对话气泡数组)、caption、key_point、visual_prompt。\n"
         "   - bubbles 对话气泡规则（非常重要！）：\n"
@@ -1455,6 +1610,7 @@ def _llm_lesson(
     comic: dict[str, Any],
     story: dict[str, Any],
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
     """Two-agent collaborative pipeline: Agent 1 plans authentic story + long-term PPT -> Agent 2 authors courseware."""
     from .ai_agent import get_deepseek_config
@@ -1462,8 +1618,12 @@ def _llm_lesson(
     cfg = get_deepseek_config()
     if not cfg.get("enabled"):
         return None
-    plan = _agent1_plan_curriculum_story(level_hint, prev_level, comic, story, cfg, art_style=art_style)
-    return _agent2_author_courseware(plan, comic, story, cfg, art_style=art_style)
+    plan = _agent1_plan_curriculum_story(
+        level_hint, prev_level, comic, story, cfg, art_style=art_style, advisor_prompt=advisor_prompt,
+    )
+    return _agent2_author_courseware(
+        plan, comic, story, cfg, art_style=art_style, advisor_prompt=advisor_prompt,
+    )
 
 
 def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str, Any] | None, level: int = 1) -> tuple[str, list[dict[str, Any]]]:
@@ -1527,17 +1687,31 @@ def generate_lesson_from_comic(
     comic: dict[str, Any],
     story: dict[str, Any],
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> dict[str, Any]:
     """Generate + persist a new personalised manga textbook lesson, its 5-question quiz, and 3 stock recommendations."""
     from .comic_avatar import generate_classroom_comic_page
 
-    clean_art_style = (art_style or str(comic.get("art_style") or "")).strip()[:80]
+    brief = get_generator_brief(db, username)
+    brief_applies = bool(brief and brief.get("target") in ("lesson", "both"))
+    clean_art_style = (
+        art_style
+        or str(comic.get("art_style") or "")
+        or (brief["art_style"] if brief_applies else "")
+    ).strip()[:80]
+    clean_advisor_prompt = (
+        advisor_prompt
+        or (brief["prompt_text"] if brief_applies else "")
+    ).strip()[:800]
+
     prev = get_latest_lesson(db, username)
     prev_level = prev["level"] if prev else None
     hint = prev_level if prev_level is not None else _next_level(None, story)
     positions = story.get("positions") or []
 
-    res = _llm_lesson(hint, prev_level, comic, story, art_style=clean_art_style)
+    res = _llm_lesson(
+        hint, prev_level, comic, story, art_style=clean_art_style, advisor_prompt=clean_advisor_prompt,
+    )
     if res:
         level, title, md, pages, quiz_list, summary, recs, director_note = res
     else:
@@ -1589,6 +1763,7 @@ def schedule_lesson_generation(
     story: dict[str, Any],
     on_done=None,
     art_style: str = "",
+    advisor_prompt: str = "",
 ) -> None:
     """Run lesson generation in the background so the comic is not delayed."""
     with _gen_lock:
@@ -1597,10 +1772,15 @@ def schedule_lesson_generation(
         _generating.add(username)
 
     clean_art_style = (art_style or str(comic.get("art_style") or "")).strip()[:80]
+    clean_advisor_prompt = (advisor_prompt or "").strip()[:800]
 
     def _run():
         try:
-            generate_lesson_from_comic(db, username, comic, story, art_style=clean_art_style)
+            generate_lesson_from_comic(
+                db, username, comic, story,
+                art_style=clean_art_style,
+                advisor_prompt=clean_advisor_prompt,
+            )
             if on_done:
                 on_done()
         except Exception as exc:  # noqa: BLE001

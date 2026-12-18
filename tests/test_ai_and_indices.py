@@ -969,6 +969,177 @@ def test_custom_art_style_and_randomized_comic_prompts(feed, monkeypatch):
     assert saved["art_style"] == "水墨国风漫画"
 
 
+def test_advisor_inspects_textbook_writes_prompt_brief_and_feeds_generators(feed, monkeypatch):
+    """Verify AI advisor & MCP can inspect the user's current textbook + comic, write prompt briefs for
+    the generator AI, and pass those prompt directives into comic & two-agent textbook generation."""
+    import json as _json
+
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    guest = TestClient(app, follow_redirects=False)
+
+    # 1. MCP exposes inspect_user_textbook & submit_generator_prompt with guest auth gate
+    tools_res = guest.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+    names = {t["name"] for t in tools_res["result"]["tools"]}
+    assert "inspect_user_textbook" in names
+    assert "submit_generator_prompt" in names
+    g_call = guest.post("/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "inspect_user_textbook", "arguments": {}},
+    }).json()
+    assert g_call["result"]["isError"] is True
+    assert g_call["result"]["structuredContent"]["code"] == "AUTH_REQUIRED"
+
+    # 2. Authenticate, buy a stock, generate a textbook lesson, and inspect via REST & MCP resource
+    c = _authed_client(feed)
+    assert c.post("/api/me/orders", json={"symbol": "NVDA", "side": "BUY", "type": "MARKET", "qty": 5}).status_code == 200
+    lesson = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    assert lesson["id"] >= 1
+
+    insp = c.get("/api/me/ai-lesson/inspect").json()
+    assert insp["has_lesson"] is True
+    assert insp["lesson"]["id"] == lesson["id"]
+    assert len(insp["lesson"]["pages"]) >= 3
+
+    mcp_res = c.post("/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "resources/read",
+        "params": {"uri": "sim://account/textbook"},
+    }).json()
+    mcp_bundle = _json.loads(mcp_res["result"]["contents"][0]["text"])
+    assert mcp_bundle["has_lesson"] is True and mcp_bundle["lesson"]["id"] == lesson["id"]
+
+    # 3. Local fallback advisor inspects textbook and saves generator prompt brief
+    fb_chat = c.post("/api/ai/chat", json={"message": "帮我看看我的教材并写一段提示词给生成教材的AI"}).json()
+    assert fb_chat["generator_brief"] is not None
+    assert "inspect_user_textbook" in fb_chat["tools_used"]
+    assert "submit_generator_prompt" in fb_chat["tools_used"]
+    assert c.get("/api/me/ai-generator-brief").json()["brief"]["prompt_text"]
+
+    # 4. DeepSeek advisor tool loop reads textbook -> submits custom brief -> flows into comic & two-agent lesson generators
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    recorded = []
+    step_idx = {"n": 0}
+    custom_directive = "重点用港铁通勤与双线对比剧情拆解NVDA单一科技股暴跌25%的压力测试，画风偏热带赛博霓虹"
+
+    class FakeResp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return {"choices": [{"message": self._payload}]}
+
+    def fake_post(url, **kw):
+        body = kw.get("json") or {}
+        if "chat/completions" not in str(url):
+            return FakeResp({"content": "{}"})
+        recorded.append(body)
+        sys_txt = (body.get("messages") or [{}])[0].get("content") or ""
+        user_txt = (body.get("messages") or [{}, {}])[1].get("content") or ""
+
+        # Advisor tool-calling flow
+        if "inspect_user_textbook" in sys_txt:
+            step_idx["n"] += 1
+            if step_idx["n"] == 1:
+                return FakeResp({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "inspect_user_textbook", "arguments": "{}"}}],
+                })
+            if step_idx["n"] == 2:
+                return FakeResp({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "c2",
+                        "type": "function",
+                        "function": {
+                            "name": "submit_generator_prompt",
+                            "arguments": _json.dumps({
+                                "target": "both",
+                                "suggestions": "目前教材对高波动单一芯片股回撤体会不够直观，建议改用压力测试情景。",
+                                "prompt_text": custom_directive,
+                                "art_style": "赛博朋克霓虹风",
+                                "trigger_now": False,
+                            }, ensure_ascii=False),
+                        },
+                    }],
+                })
+            return FakeResp({
+                "role": "assistant",
+                "content": "[BEAT: 我刚读完了你的教材！ | SCENE: smiling advisor holding glowing textbook tablet]\n[BEAT: 已给生成AI写好压力测试提示词。 | SCENE: mentor pointing at neon chart]\n[SUGGESTIONS: 按提示词重生成 | 改为黑白日漫 | 查看当前小测]",
+            })
+
+        # Comic strip scriptwriter flow
+        if "narrative_structure_seed" in user_txt:
+            return FakeResp({
+                "role": "assistant",
+                "content": _json.dumps({
+                    "title": "NVDA 暴跌测试",
+                    "lesson": "单票暴跌时跨行业底仓能救命。",
+                    "panels": [
+                        {"title": "第1格", "caption": "港铁车厢看跌。", "bubbles": [{"speaker": "student", "text": "跌了这么多！"}], "visual_prompt": "mtr train shot"},
+                        {"title": "第2格", "caption": "双线对比沙盘。", "bubbles": [{"speaker": "mentor", "text": "看看对冲曲线。"}], "visual_prompt": "split comparison"},
+                        {"title": "第3格", "caption": "定下配置纪律。", "bubbles": [{"speaker": "student", "text": "学会分散了！"}], "visual_prompt": "neon station exit"},
+                    ],
+                }, ensure_ascii=False),
+            })
+
+        # Two-agent textbook pipeline (Agent 1 then Agent 2)
+        if "Agent 1" in sys_txt:
+            return FakeResp({
+                "role": "assistant",
+                "content": _json.dumps({
+                    "level": 2,
+                    "director_note": "按顾问指令加入地铁通勤暴跌沙盘测试。",
+                    "long_term_concept": "回撤控制与跨行业对冲",
+                    "lesson_title": "地铁暴跌演习：如何稳住 NVDA 波动",
+                    "outline": [
+                        {"page": 1, "mode": "story", "location": "港铁车厢", "beat": "模拟暴跌25%"},
+                        {"page": 2, "mode": "ppt", "location": "创客白板室", "beat": "PPT拆解回撤"},
+                        {"page": 3, "mode": "story", "location": "天台花园", "beat": "完成调仓纪律"},
+                    ],
+                }, ensure_ascii=False),
+            })
+        return FakeResp({
+            "role": "assistant",
+            "content": _json.dumps({
+                "title": "地铁暴跌演习：如何稳住 NVDA 波动",
+                "pages": [
+                    {"mode": "story", "location": "港铁车厢", "title": "第一步：暴跌模拟", "bubbles": [{"speaker": "student", "text": "回撤这么痛！"}], "caption": "地铁车厢模拟回撤。", "key_point": "分散可减震。", "visual_prompt": "mtr phone view"},
+                    {"mode": "ppt", "location": "创客白板室", "title": "第二步：PPT 拆解", "bubbles": [{"speaker": "mentor", "text": "看回撤对称表。"}], "caption": "对比单押与宽基。", "key_point": "跌50%需涨100%回本。", "visual_prompt": "seminar screen", "ppt_slide": {"deck_tag": "长期风控", "slide_title": "回撤非对称数学", "bullets": ["要点1", "要点2", "要点3"]}},
+                    {"mode": "story", "location": "天台花园", "title": "第三步：立下纪律", "bubbles": [{"speaker": "student", "text": "立刻去分散！"}], "caption": "天台决定调仓。", "key_point": "执行组合再平衡。", "visual_prompt": "rooftop wide shot"},
+                ],
+                "questions": [],
+                "portfolio_summary": "NVDA 占比偏高，建议补入宽基与消费。",
+                "recommendations": [{"symbol": "SPY", "name": "标普500 ETF", "sector": "宽基ETF", "reason": "核心分散底仓"}],
+            }, ensure_ascii=False),
+        })
+
+    monkeypatch.setattr("requests.post", fake_post)
+
+    ds_chat = c.post("/api/ai/chat", json={"message": "帮我看下当前教材并写一段提示词给生成AI"}).json()
+    assert ds_chat["generator_brief"]["prompt_text"] == custom_directive
+    assert ds_chat["generator_brief"]["art_style"] == "赛博朋克霓虹风"
+
+    # Both /api/ai/comic-strip and /api/me/ai-lesson/generate must receive advisor_prompt_directive automatically!
+    recorded.clear()
+    strip = c.post("/api/ai/comic-strip", json={"gender": "female"}).json()
+    assert strip["ok"] is True and strip["art_style"] == "赛博朋克霓虹风"
+    comic_call = next(b for b in recorded if "narrative_structure_seed" in (b["messages"][1]["content"] or ""))
+    assert custom_directive in comic_call["messages"][1]["content"]
+
+    recorded.clear()
+    regen_les = c.post("/api/me/ai-lesson/generate").json()["lesson"]
+    assert regen_les["art_style"] == "赛博朋克霓虹风"
+    assert any(custom_directive in (b["messages"][1]["content"] or "") for b in recorded)
+
+
+
 
 
 

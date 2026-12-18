@@ -42,6 +42,8 @@ AUTH_REQUIRED_TOOL_NAMES = {
     "get_portfolio_summary",
     "get_pending_orders",
     "cancel_pending_orders",
+    "inspect_user_textbook",
+    "submit_generator_prompt",
     "get_user_story_context",
 }
 
@@ -231,6 +233,12 @@ def handle_mcp_rpc(
                 "description": "Recent trades, portfolio PnL, and AI chat history for comic generation.",
                 "mimeType": "application/json",
             })
+            resources.append({
+                "uri": "sim://account/textbook",
+                "name": "User Current AI Textbook & Generator Brief",
+                "description": "Current AI manga textbook pages, PPT slides, quiz performance, and active generator prompt brief.",
+                "mimeType": "application/json",
+            })
         return _ok({"resources": resources})
 
     if method == "resources/read":
@@ -252,6 +260,11 @@ def handle_mcp_rpc(
             if not authed:
                 return _err(-32001, "AUTH_REQUIRED: 請先註冊登入以讀取交易與對話故事素材")
             data = build_user_story_context(engine, username)
+        elif uri == "sim://account/textbook":
+            if not authed:
+                return _err(-32001, "AUTH_REQUIRED: 請先註冊登入以讀取當前教材與生成提示詞")
+            from .ai_lessons import get_textbook_inspection_bundle
+            data = get_textbook_inspection_bundle(engine.db, username)
         else:
             return _err(-32602, f"Unknown resource URI: {uri}")
         return _ok({

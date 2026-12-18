@@ -41,8 +41,10 @@ from .ai_lessons import (
     ensure_lesson_schema,
     generate_lesson_from_comic,
     generate_quiz_question_hint,
+    get_generator_brief,
     get_hydrated_recommendations,
     get_latest_lesson,
+    get_textbook_inspection_bundle,
     get_user_ai_library_item,
     is_generating as lesson_is_generating,
     list_user_ai_library,
@@ -50,6 +52,7 @@ from .ai_lessons import (
     persist_avatar_token,
     refresh_user_recommendations,
     save_comic_record,
+    save_generator_brief,
     schedule_lesson_generation,
     submit_ai_lesson_quiz,
 )
@@ -630,9 +633,17 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     class ComicStripIn(BaseModel):
         gender: Optional[str] = "female"
         art_style: Optional[str] = ""
+        advisor_prompt: Optional[str] = ""
 
     class LessonGenIn(BaseModel):
         art_style: Optional[str] = ""
+        advisor_prompt: Optional[str] = ""
+
+    class GeneratorBriefIn(BaseModel):
+        target: Optional[str] = "both"
+        prompt_text: Optional[str] = ""
+        art_style: Optional[str] = ""
+        suggestions: Optional[str] = ""
 
     @app.post("/api/ai/avatar/generate")
     def ai_avatar_generate(body: AvatarGenIn):
@@ -669,17 +680,32 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
     @app.post("/api/ai/comic-strip")
     def ai_comic_strip(body: Optional[ComicStripIn] = Body(default=None), user=Depends(current_user)):
         """Generate an AI-decided multi-page (3-8 pages) FinTech educational comic book from real trades & chats."""
-        clean_style = ((body.art_style if body else "") or "")[:80]
+        brief = get_generator_brief(engine.db, user["username"])
+        comic_brief_applies = bool(brief and brief.get("target") in ("comic", "both"))
+        lesson_brief_applies = bool(brief and brief.get("target") in ("lesson", "both"))
+
+        raw_style = ((body.art_style if body else "") or "").strip()[:80]
+        effective_style = raw_style or ((brief.get("art_style") or "").strip()[:80] if comic_brief_applies else "")
+        raw_prompt = ((body.advisor_prompt if body else "") or "").strip()[:800]
+        effective_prompt = raw_prompt or ((brief.get("prompt_text") or "").strip()[:800] if comic_brief_applies else "")
+        lesson_prompt = raw_prompt or ((brief.get("prompt_text") or "").strip()[:800] if lesson_brief_applies else "")
+
         gender = (body.gender if body else "") or "female"
         story = guard(build_user_story_context, engine, user["username"], 10)
-        comic = generate_educational_comic_strip(story, gender=gender, art_style=clean_style)
+        comic = generate_educational_comic_strip(
+            story,
+            gender=gender,
+            art_style=effective_style,
+            advisor_prompt=effective_prompt,
+        )
         if isinstance(comic, dict) and comic.get("ok"):
             comic_id = save_comic_record(engine.db, user["username"], comic)
             comic["comic_id"] = comic_id
             schedule_lesson_generation(
                 engine.db, user["username"], comic, story,
                 on_done=lambda: schedule_gcs_sync(db_path),
-                art_style=clean_style,
+                art_style=effective_style,
+                advisor_prompt=lesson_prompt,
             )
             schedule_gcs_sync(db_path)
             comic["lesson_generating"] = True
@@ -709,20 +735,56 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             "generating": lesson_is_generating(user["username"]),
             "levels": LESSON_LEVELS,
             "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
+            "generator_brief": get_generator_brief(engine.db, user["username"]),
         }
+
+    @app.get("/api/me/ai-lesson/inspect")
+    def inspect_my_ai_lesson(user=Depends(current_user)):
+        """Structured textbook & latest comic inspection bundle for the AI advisor."""
+        return get_textbook_inspection_bundle(engine.db, user["username"])
+
+    @app.get("/api/me/ai-generator-brief")
+    def get_my_ai_generator_brief(user=Depends(current_user)):
+        """Return the active advisor-written prompt brief for the Generator AI."""
+        return {"brief": get_generator_brief(engine.db, user["username"])}
+
+    @app.post("/api/me/ai-generator-brief")
+    def save_my_ai_generator_brief(body: GeneratorBriefIn, user=Depends(current_user)):
+        """Create, update, or clear the advisor-written prompt brief for the Generator AI."""
+        saved = save_generator_brief(
+            engine.db,
+            user["username"],
+            prompt_text=body.prompt_text or "",
+            target=body.target or "both",
+            art_style=body.art_style or "",
+            suggestions=body.suggestions or "",
+        )
+        schedule_gcs_sync(db_path)
+        return {"ok": True, "brief": saved}
 
     @app.post("/api/me/ai-lesson/generate")
     def regenerate_ai_lesson(body: Optional[LessonGenIn] = Body(default=None), user=Depends(current_user)):
         """Generate a lesson + quiz + 3 stock recommendations right now from the latest story context."""
-        clean_style = ((body.art_style if body else "") or "")[:80]
+        brief = get_generator_brief(engine.db, user["username"])
+        applies = bool(brief and brief.get("target") in ("lesson", "both"))
+        raw_style = ((body.art_style if body else "") or "").strip()[:80]
+        clean_style = raw_style or ((brief.get("art_style") or "").strip()[:80] if applies else "")
+        raw_prompt = ((body.advisor_prompt if body else "") or "").strip()[:800]
+        clean_prompt = raw_prompt or ((brief.get("prompt_text") or "").strip()[:800] if applies else "")
+
         story = guard(build_user_story_context, engine, user["username"], 10)
-        lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story, art_style=clean_style)
+        lesson = generate_lesson_from_comic(
+            engine.db, user["username"], {}, story,
+            art_style=clean_style,
+            advisor_prompt=clean_prompt,
+        )
         schedule_gcs_sync(db_path)
         return {
             "lesson": lesson,
             "generating": False,
             "levels": LESSON_LEVELS,
             "recommendations": guard(get_hydrated_recommendations, engine, user["username"]),
+            "generator_brief": brief,
         }
 
     @app.post("/api/me/ai-lesson/quiz/submit")
