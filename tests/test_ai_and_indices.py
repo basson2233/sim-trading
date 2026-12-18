@@ -819,5 +819,156 @@ def test_ai_quiz_manga_ppt_hint_no_spoiler_and_caching(feed):
     assert len(d4["hint"]["ppt_slide"]["bullets"]) >= 2
 
 
+def test_ai_agent_lists_and_cancels_pending_orders_and_mcp_tool(feed, monkeypatch):
+    """Verify AI advisor & MCP tools inspect and cancel pending unfilled orders via both local fallback
+    and DeepSeek tool calling."""
+    import json as _json
+
+    app = create_app(db_path=":memory:", feed=feed, pending_interval=0)
+    guest = TestClient(app, follow_redirects=False)
+
+    # 1. MCP lists pending order tools and enforces guest auth boundary
+    tools_res = guest.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+    tool_names = {t["name"] for t in tools_res["result"]["tools"]}
+    assert "get_pending_orders" in tool_names
+    assert "cancel_pending_orders" in tool_names
+    guest_call = guest.post("/mcp", json={
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "cancel_pending_orders", "arguments": {"cancel_all": True}},
+    }).json()
+    assert guest_call["result"]["isError"] is True
+    assert guest_call["result"]["structuredContent"]["code"] == "AUTH_REQUIRED"
+
+    # 2. Authenticate and place a BUY LIMIT MSFT order far below market ($10) so it stays PENDING
+    c = _authed_client(feed)
+    ord_r = c.post(
+        "/api/me/orders",
+        json={"symbol": "MSFT", "side": "BUY", "type": "LIMIT", "qty": 1, "limit_price": 10.0},
+    )
+    assert ord_r.status_code == 200 and ord_r.json()["status"] == "PENDING"
+    assert len(c.get("/api/me/orders?status=PENDING").json()) == 1
+
+    # 3. Local fallback cancels pending order on natural Chinese command
+    chat_res = c.post("/api/ai/chat", json={"message": "把我那个未成交订单取消掉"}).json()
+    assert chat_res["portfolio_updated"] is True
+    assert "MSFT" in chat_res["reply"]
+    assert len(c.get("/api/me/orders?status=PENDING").json()) == 0
+
+    # 4. Place another pending limit order & test DeepSeek tool loop receives pending_orders and executes cancel_pending_orders
+    ord_r2 = c.post(
+        "/api/me/orders",
+        json={"symbol": "AAPL", "side": "BUY", "type": "LIMIT", "qty": 2, "limit_price": 10.0},
+    )
+    assert ord_r2.status_code == 200 and ord_r2.json()["status"] == "PENDING"
+    oid2 = ord_r2.json()["id"]
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    ds_calls = []
+
+    class FakeResp:
+        def __init__(self, msg):
+            self.status_code = 200
+            self._msg = msg
+
+        def json(self):
+            return {"choices": [{"message": self._msg}]}
+
+    def fake_post(url, **kw):
+        body = kw.get("json") or {}
+        ds_calls.append(body)
+        if len(ds_calls) == 1:
+            return FakeResp({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_cancel_1",
+                    "type": "function",
+                    "function": {"name": "cancel_pending_orders", "arguments": _json.dumps({"order_id": oid2})},
+                }],
+            })
+        return FakeResp({
+            "role": "assistant",
+            "content": "[BEAT: 已经帮你核对并取消掉未成交的挂单啦！ | SCENE: smiling advisor closing tablet]\n[SUGGESTIONS: 查看现金余额 | 重新挂限价单 | 看大盘走势]",
+        })
+
+    monkeypatch.setattr("requests.post", fake_post)
+    ds_res = c.post("/api/ai/chat", json={"message": "取消我的未成交订单"}).json()
+    assert ds_res["portfolio_updated"] is True
+    assert "cancel_pending_orders" in ds_res["tools_used"]
+    assert "pending_orders" in ds_calls[0]["messages"][1]["content"]
+    assert "AAPL" in ds_calls[0]["messages"][1]["content"]
+    assert len(c.get("/api/me/orders?status=PENDING").json()) == 0
+
+
+def test_custom_art_style_and_randomized_comic_prompts(feed, monkeypatch):
+    """Verify resolve_art_style defaults to Makoto Shinkai when blank, honors arbitrary custom styles
+    without forcing Makoto Shinkai, and passes randomized creative structure/locations to the comic LLM."""
+    import json as _json
+    from app.comic_avatar import _build_shinkai_story_prompt, resolve_art_style
+
+    def_prefix, def_label = resolve_art_style("")
+    assert "Makoto Shinkai" in def_prefix and def_label == "新海诚风"
+
+    cust_prefix, cust_label = resolve_art_style("赛博朋克霓虹风")
+    assert "Makoto Shinkai" not in cust_prefix
+    assert "cyberpunk" in cust_prefix.lower()
+    assert cust_label == "赛博朋克霓虹风"
+
+    story_prompt = _build_shinkai_story_prompt("sitting in neon night cafe", art_style="水墨国风漫画")
+    assert "Makoto Shinkai" not in story_prompt
+    assert "水墨国风漫画" in story_prompt
+
+    c = _authed_client(feed)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    recorded_prompts = []
+
+    class FakeResp:
+        def __init__(self, obj):
+            self.status_code = 200
+            self._obj = obj
+
+        def json(self):
+            return {"choices": [{"message": {"content": _json.dumps(self._obj, ensure_ascii=False)}}]}
+
+    comic_obj = {
+        "title": "茶餐厅里的分散实验",
+        "lesson": "别把鸡蛋全塞进同一个篮子里。",
+        "panels": [
+            {"title": "第1格", "caption": "茶餐厅里看着手机曲线皱眉。", "bubbles": [{"speaker": "student", "text": "怎么全绿了？"}], "visual_prompt": "cafe booth close-up"},
+            {"title": "第2格", "caption": "顾问拿起两杯冻柠茶做对比。", "bubbles": [{"speaker": "mentor", "text": "你看两杯配比！"}], "visual_prompt": "holding two drinks playfully"},
+            {"title": "第3格", "caption": "餐巾纸上画出核心比例。", "bubbles": [{"speaker": "student", "text": "原来这么直观！"}], "visual_prompt": "top-down napkin sketch"},
+        ],
+    }
+
+    def fake_post(url, **kw):
+        body = kw.get("json") or {}
+        if "chat/completions" in str(url):
+            recorded_prompts.append(body)
+        return FakeResp(comic_obj)
+
+    monkeypatch.setattr("requests.post", fake_post)
+    strip = c.post("/api/ai/comic-strip", json={"gender": "female", "art_style": "水墨国风漫画"}).json()
+    assert strip["ok"] is True
+    assert strip["art_style"] == "水墨国风漫画"
+    assert strip["style_label"] == "水墨国风漫画"
+
+    comic_req = next(
+        b for b in recorded_prompts
+        if b.get("messages") and "narrative_structure_seed" in (b["messages"][1].get("content") or "")
+    )
+    user_payload = _json.loads(comic_req["messages"][1]["content"])
+    assert user_payload["art_style"] == "水墨国风漫画"
+    assert len(user_payload["suggested_locations"]) >= 3
+    assert len(user_payload["suggested_camera_actions"]) >= 3
+
+    saved = c.get(f"/api/me/ai-library/comic/{strip['comic_id']}").json()
+    assert saved["art_style"] == "水墨国风漫画"
+
+
+
 
 

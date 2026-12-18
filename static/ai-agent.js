@@ -46,6 +46,53 @@
     }
   }
 
+  function getSavedArtStyle() {
+    try {
+      return (localStorage.getItem("simCustomArtStyle") || "").trim().slice(0, 60);
+    } catch {
+      return "";
+    }
+  }
+
+  function syncArtStyleUi(val) {
+    const clean = String(val != null ? val : getSavedArtStyle()).trim().slice(0, 60);
+    document.querySelectorAll(".art-style-input").forEach((el) => {
+      if (el.value !== clean) el.value = clean;
+    });
+    document.querySelectorAll(".art-style-chip").forEach((btn) => {
+      const chipStyle = String(btn.getAttribute("data-art-style") || "").trim();
+      btn.classList.toggle("on", chipStyle === clean);
+    });
+  }
+
+  function setSavedArtStyle(val) {
+    const clean = String(val || "").trim().slice(0, 60);
+    try {
+      if (clean) localStorage.setItem("simCustomArtStyle", clean);
+      else localStorage.removeItem("simCustomArtStyle");
+    } catch {}
+    syncArtStyleUi(clean);
+    return clean;
+  }
+
+  global.getSimArtStyle = getSavedArtStyle;
+  global.setSimArtStyle = setSavedArtStyle;
+  global.syncSimArtStyleUi = syncArtStyleUi;
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("input", (e) => {
+      const inp = e.target && e.target.closest && e.target.closest(".art-style-input");
+      if (!inp) return;
+      setSavedArtStyle(inp.value);
+    });
+    document.addEventListener("click", (e) => {
+      const chip = e.target && e.target.closest && e.target.closest(".art-style-chip");
+      if (!chip) return;
+      setSavedArtStyle(chip.getAttribute("data-art-style") || "");
+    });
+    document.addEventListener("DOMContentLoaded", () => syncArtStyleUi());
+  }
+
   const SPEAKER_PREFIX_RE = /^\s*(?:主角|學生|学生|大學生|大学生|同學|同学|小陳|小陈|我|導師|导师|老師|老师|學姐|学姐|理財師|理财师|客戶經理|客户经理|旁白|Evelyn)\s*(?:[（(][^）)]*[）)])?\s*[：:]\s*/i;
   const PAREN_NOTE_RE = /[（(]([^）)]{1,80})[）)]/g;
   const BRACKET_NOTE_RE = /[【\[][^】\]]{1,50}[】\]]/g;
@@ -361,7 +408,7 @@
       fetch("/api/ai/scene/generate", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter()}),
+        body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter(), art_style: getSavedArtStyle()}),
       })
         .then((r) => r.ok ? r.json() : null)
         .then((d) => {
@@ -692,7 +739,7 @@
         beatImgPromises[idx] = fetch("/api/ai/scene/generate", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter()}),
+          body: JSON.stringify({scene_prompt: sp, gender: currentGender, exclude_url: currentAvatarUrl, character: getCharacter(), art_style: getSavedArtStyle()}),
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => {

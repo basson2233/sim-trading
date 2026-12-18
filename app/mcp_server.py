@@ -40,6 +40,8 @@ AUTH_REQUIRED_TOOL_NAMES = {
     "place_us_order",
     "sell_all_positions",
     "get_portfolio_summary",
+    "get_pending_orders",
+    "cancel_pending_orders",
     "get_user_story_context",
 }
 

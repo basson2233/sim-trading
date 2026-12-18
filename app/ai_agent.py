@@ -575,8 +575,31 @@ OPENAI_TRADING_TOOLS = [
         "type": "function",
         "function": {
             "name": "get_portfolio_summary",
-            "description": "查詢用戶最新的總資產、現金、全部持倉明細、未實現盈虧、總回報率及集中度風險。",
+            "description": "查詢用戶最新的總資產、現金、全部持倉明細、未成交掛單、未實現盈虧、總回報率及集中度風險。",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_pending_orders",
+            "description": "查詢用戶當前所有未成交（排隊中 / PENDING）的限價掛單明細（單號、標的、買賣方向、股數、限價、時段）。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_pending_orders",
+            "description": "取消用戶的未成交（PENDING）掛單。可按 order_id 取消單筆、按 symbol 取消指定標的的掛單，或設 cancel_all=true（或留空全部參數）一次取消所有未成交訂單。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "description": "指定訂單單號（可選，例如 32）"},
+                    "symbol": {"type": "string", "description": "只取消指定美股代號的未成交掛單（可選，如 MSFT）"},
+                    "cancel_all": {"type": "boolean", "description": "是否取消全部未成交掛單（預設 false；未填 order_id 與 symbol 時亦會取消全部未成交訂單）"},
+                },
+            },
         },
     },
     {
@@ -756,13 +779,62 @@ def _execute_tool(
     if name == "get_portfolio_summary" and engine and username:
         pf = engine.portfolio(username)
         warn, sym, pct = _assess_concentration(pf)
+        pending = engine.orders(username, status="PENDING")
         return {
             "total": pf.get("total"),
             "positions": pf.get("positions"),
+            "pending_orders": pending,
             "concentration_warning": warn,
             "concentration_symbol": sym,
             "concentration_pct": pct,
         }, False
+
+    if name == "get_pending_orders" and engine and username:
+        pending = engine.orders(username, status="PENDING")
+        return {"ok": True, "pending_orders": pending, "count": len(pending)}, False
+
+    if name == "cancel_pending_orders" and engine and username:
+        pending = engine.orders(username, status="PENDING")
+        raw_oid = args.get("order_id")
+        raw_sym = str(args.get("symbol") or "").strip().upper()
+        cancelled: list[dict] = []
+        errors: list[str] = []
+
+        if raw_oid is not None and str(raw_oid).strip() != "":
+            try:
+                oid = int(raw_oid)
+                cancelled.append(engine.cancel_order(username, oid))
+            except (TradingError, ValueError) as exc:
+                errors.append(str(exc))
+        else:
+            if not pending:
+                return {"ok": True, "cancelled": [], "message": "目前沒有任何未成交的掛單"}, False
+            targets = pending
+            if raw_sym:
+                try:
+                    sym = normalize(raw_sym)
+                except SymbolError as exc:
+                    return {"ok": False, "error": str(exc)}, False
+                targets = [o for o in pending if o.get("symbol") == sym]
+                if not targets:
+                    return {
+                        "ok": False,
+                        "cancelled": [],
+                        "error": f"目前沒有 {sym} 的未成交掛單",
+                        "remaining_pending": pending,
+                    }, False
+            for o in targets:
+                try:
+                    cancelled.append(engine.cancel_order(username, int(o["id"])))
+                except TradingError as exc:
+                    errors.append(f"#{o.get('id')}: {exc}")
+
+        return {
+            "ok": len(cancelled) > 0,
+            "cancelled": cancelled,
+            "errors": errors,
+            "remaining_pending": engine.orders(username, status="PENDING"),
+        }, len(cancelled) > 0
 
     if name == "get_market_indices":
         return {"indices": fetch_us_indices(feed)}, False
@@ -1342,6 +1414,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
     deepseek_cfg = get_deepseek_config()
     if deepseek_cfg["enabled"]:
         pf_init = engine.portfolio(username)
+        pending_init = engine.orders(username, status="PENDING")
         idx_init = fetch_us_indices(feed)
         ctx_snapshot = json.dumps(
             {
@@ -1356,6 +1429,19 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                         "unrealized_pnl": p["unrealized_pnl"],
                     }
                     for p in (pf_init.get("positions") or [])
+                ],
+                "pending_orders": [
+                    {
+                        "id": o["id"],
+                        "symbol": o["symbol"],
+                        "side": o["side"],
+                        "type": o["type"],
+                        "qty": o["qty"],
+                        "limit_price": o.get("limit_price"),
+                        "session": o.get("session"),
+                        "reserved_amount": o.get("reserved_amount"),
+                    }
+                    for o in pending_init
                 ],
                 "indices": idx_init,
             },
@@ -1387,6 +1473,13 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                     "title": f"✅ 委託單：{side_zh} {od.get('symbol', '')}",
                     "value": f"{int(od.get('qty') or 0)} 股 · {od.get('status', 'FILLED')}",
                 })
+            elif fn_name == "cancel_pending_orders" and isinstance(out, dict) and out.get("cancelled"):
+                canc = out["cancelled"]
+                syms = "、".join(f"#{c.get('id')} {c.get('symbol')}" for c in canc[:3])
+                card_box.append({
+                    "title": "🗑️ 已取消未成交掛單",
+                    "value": f"{syms}（共 {len(canc)} 筆）",
+                })
             elif fn_name == "get_market_indices" and isinstance(out, dict):
                 idxs = out.get("indices") or []
                 if idxs:
@@ -1403,8 +1496,8 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             f"{cap_desc}\n"
             "【语言与说话风格（极重要）】：全程必须使用自然标准的普通话（简体中文）！严禁使用任何粤语词汇或港式方言（绝对不要出现「咗、嘅、睇、咋、唔、呢隻、係」等字）！"
             "像真人边思考边聊天一样，把回复分成 2~3 段简短自然的话（每段 10~24 字，不要 AI 套话，不要 Markdown），"
-            "第 1 段是自然思考/查看数据的口吻，第 2 段讲实战结果或行情，必要时第 3 段顺口提醒风控或问下一步。每段配不同动作/道具/背景的简短英文新海诚分镜！\n"
-            "买卖股票、清仓、查股价、查大盘、查持仓务必直接调用对应工具；问新闻务必先调用 get_stock_news（严禁编造）。"
+            "第 1 段是自然思考/查看数据的口吻，第 2 段讲实战结果或行情，必要时第 3 段顺口提醒风控或问下一步。每段配不同动作/道具/背景的简短英文漫画分镜！\n"
+            "买卖股票、清仓、查/取消未成交挂单（get_pending_orders / cancel_pending_orders）、查股价、查大盘、查持仓务必直接调用对应工具；问新闻务必先调用 get_stock_news（严禁编造）。"
             "若单只高波动股仓位 > 50%，顺口用一句短话提醒分散风险。\n"
             "严格按以下格式输出：\n"
             "[BEAT: 第一段标准普通话短话 | SCENE: short English anime scene 1]\n"
@@ -1553,12 +1646,63 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
     executed_orders: list[dict] = []
     errors: list[str] = []
 
+    has_cancel_intent = any(k in lower for k in ("取消", "撤单", "撤單", "撤销", "撤銷", "删掉", "刪掉", "cancel"))
+    has_order_word = any(k in lower for k in ("订单", "訂單", "挂单", "掛單", "未成交", "委托", "委託", "限价", "限價", "order"))
+    mentioned_symbols = _find_mentioned_symbols(text)
+
+    if has_cancel_intent and has_order_word:
+        pending_before = engine.orders(username, status="PENDING")
+        oid_m = re.search(r"#\s*(\d+)|(\d+)\s*[號号]|\border\s*#?\s*(\d+)", text, re.I)
+        target_oid = int(next(g for g in oid_m.groups() if g)) if oid_m else None
+        cancelled_rows: list[dict] = []
+        cancel_errs: list[str] = []
+
+        if target_oid is not None:
+            try:
+                cancelled_rows.append(engine.cancel_order(username, target_oid))
+            except TradingError as exc:
+                cancel_errs.append(str(exc))
+        else:
+            targets = pending_before
+            if mentioned_symbols:
+                targets = [o for o in pending_before if o.get("symbol") in set(mentioned_symbols)]
+            for o in targets:
+                try:
+                    cancelled_rows.append(engine.cancel_order(username, int(o["id"])))
+                except TradingError as exc:
+                    cancel_errs.append(f"#{o.get('id')}: {exc}")
+
+        if cancelled_rows:
+            desc = "、".join(
+                f"#{c['id']} {'买入' if c['side'] == 'BUY' else '卖出'} {int(c['qty'])} 股 {c['symbol']}"
+                for c in cancelled_rows
+            )
+            pf_now = engine.portfolio(username)
+            usd_avail = next(
+                (a.get("available") for a in (pf_now.get("accounts") or []) if a.get("currency") == "USD"),
+                pf_now["total"]["equity"],
+            )
+            return {
+                "reply": f"已帮你取消未成交挂单：{desc}，冻结资金或股数已释放，当前可用现金 ${float(usd_avail):,.2f}。",
+                "action": "analyzing",
+                "is_risk_warning": False,
+                "portfolio_updated": True,
+                "ai_mode": "local-fallback",
+                "tools_used": ["cancel_pending_orders"],
+            }
+        return {
+            "reply": cancel_errs[0] if cancel_errs else "目前没有查到符合条件的未成交挂单，不用再取消啦。",
+            "action": "speaking",
+            "is_risk_warning": False,
+            "portfolio_updated": False,
+            "ai_mode": "local-fallback",
+            "tools_used": ["get_pending_orders"],
+        }
+
     has_sell_intent = any(k in lower for k in ("賣", "卖", "清倉", "清仓", "拋", "抛", "減倉", "减仓", "平倉", "平仓", "sell"))
     has_buy_intent = any(k in lower for k in ("買", "买", "加倉", "加仓", "建倉", "建仓", "購入", "购入", "buy"))
     has_all_intent = any(k in lower for k in ("全部", "所有", "全賣", "全卖", "清倉", "清仓", "清空", "all"))
     has_half_intent = any(k in lower for k in ("一半", "半倉", "半仓", "50%", "half"))
-
-    mentioned_symbols = _find_mentioned_symbols(text)
 
     if has_sell_intent and has_all_intent and not mentioned_symbols:
         sellable = [p for p in positions_before if float(p.get("available_qty") or 0) > 0]
@@ -1692,11 +1836,48 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
     }
 
 
-def generate_educational_comic_strip(story_context: dict[str, Any], gender: str = "female") -> dict[str, Any]:
-    """Turn the user's latest 10 AI conversations (and current context) into a multi-page FinTech educational comic strip."""
+COMIC_NARRATIVE_STRUCTURES = [
+    "倒叙悬念式：先呈现一个意外的波动瞬间或尴尬选择，再回溯前因后果",
+    "双线对比蒙太奇：把「冲动操作假设」与「冷静纪律方案」在同一情景里交叉对比",
+    "侦探破案寻因式：两人像查案一样顺着最近对话与持仓数字找出隐藏漏洞",
+    "城市漫步公路片式：边在街头穿梭换乘不同地点，边用日常事物比喻投资逻辑",
+    "极端暴跌 25% 沙盘压力测试：当场模拟黑天鹅来袭时账户会怎样反应",
+    "快节奏吐槽辩论式：学生先提出常见直觉误区，导师幽默拆招并用生活场景反驳",
+    "生活隐喻映射式：用点奶茶、选外卖、排队买票或整理书包来类比仓位与分散",
+    "账户体检急诊室式：直接给组合「望闻问切」，列出症结再开出可落地的配置处方",
+]
+
+COMIC_SCENE_LOCATIONS = [
+    "叮叮车二层靠窗", "天星小轮甲板", "港式茶餐厅卡座", "深夜便利店热饮吧台",
+    "大学天台花园", "独立书店沙发角", "港铁车厢扶手旁", "校园篮球场边长椅",
+    "维港单车径休息站", "雨天玻璃屋檐下", "烘焙咖啡馆吧台", "创客空间白板前",
+    "夜市小吃街长椅", "太平山观景平台", "图书馆旋转楼梯旁", "露天阳台长桌旁",
+    "美术馆光影长廊", "海边石堤长凳",
+]
+
+COMIC_CAMERA_ACTIONS = [
+    "俯拍桌面手绘草图与饮品", "越肩特写盯着手机分时图皱眉", "低角度广角仰拍城市天际线",
+    "荷兰斜角夸张震惊表情反应", "拿起两瓶饮料对比讲解仓位配比", "用吸管在餐巾纸上画饼图",
+    "靠在栏杆上单手插兜轻松比划", "在起雾玻璃窗上画复利上升曲线", "双手托腮趴在吧台上苦苦思考",
+    "边走边用手势比出过山车起伏", "击掌拍板立下投资纪律约定", "蹲在书架旁翻出旧笔记对比",
+    "突然停下脚步回头抛出反问", "举着热咖啡差点洒出的夸张特写", "对着窗外霓虹街景托下巴沉思",
+    "把平板推到桌中央一起滑动推演",
+]
+
+
+def generate_educational_comic_strip(
+    story_context: dict[str, Any],
+    gender: str = "female",
+    art_style: str = "",
+) -> dict[str, Any]:
+    """Turn the user's latest 10 AI conversations into a varied, custom-styled educational comic strip."""
     from .ai_lessons import normalize_page_bubbles
     from .cloud_store import group_recent_chat_turns
-    from .comic_avatar import generate_comic_strip_images
+    from .comic_avatar import generate_comic_strip_images, resolve_art_style
+
+    clean_art_style = (art_style or "").strip()[:80]
+    _, style_label = resolve_art_style(clean_art_style)
+    rng = secrets.SystemRandom()
 
     username = story_context.get("username") or "投資新手"
     positions = story_context.get("positions") or []
@@ -1723,60 +1904,64 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
             latest_user_topic = str(entry["user"]).strip()[:28]
             break
 
+    picked_structure = rng.choice(COMIC_NARRATIVE_STRUCTURES)
+    picked_locs = rng.sample(COMIC_SCENE_LOCATIONS, 4)
+    picked_actions = rng.sample(COMIC_CAMERA_ACTIONS, 5)
+
     first_caption = (
-        f"午後陽光灑進香港大學金融教室，{username} 舉起平板和老師複盤最近聊到的「{latest_user_topic}」。"
+        f"在{picked_locs[0]}，{username} 边翻手机记录边和顾问聊起最近提到的「{latest_user_topic}」。"
         if latest_user_topic
-        else f"午後陽光灑進香港大學金融教室，{username} 舉起平板向理財專家展示自己的模擬美股帳戶。"
+        else f"在{picked_locs[0]}，{username} 拿出手机向理财顾问复盘最近的模拟美股操作。"
     )
 
     default_panels = [
         {
-            "title": "第 1 格・课后提问",
+            "title": f"第 1 格・{picked_locs[0]}",
             "caption": first_caption,
             "bubbles": [
-                {"speaker": "student", "text": "老师，帮我看看最近这几笔。"},
-                {"speaker": "student", "text": "这配置稳不稳呀？"},
+                {"speaker": "student", "text": "帮我看看最近这几笔！"},
+                {"speaker": "student", "text": "这样操作是不是太冲动？"},
             ],
-            "dialogue": "老师，帮我看看最近这几笔，这配置稳不稳呀？",
-            "visual_prompt": "university student raising hand at wooden desk holding a glowing tablet showing portfolio, mentor smiling at lecture podium",
+            "dialogue": "帮我看看最近这几笔！这样操作是不是太冲动？",
+            "visual_prompt": "over-the-shoulder close-up in cozy urban tram looking at glowing phone stock chart, candid surprised expression",
         },
         {
-            "title": "第 2 格・诊断盲点",
+            "title": f"第 2 格・{picked_locs[1]}",
             "caption": (
-                f"專家查看了 {trades[0].get('symbol', '美股')} 等紀錄，指出倉位集中度與波動風險是新手最常見的盲點。"
-                if trades else "專家指出只觀望不動或單押單一熱門科技股，都很難平衡收益與風險。"
+                f"顾问顺着 {trades[0].get('symbol', '美股')} 的买卖节奏拆解波动来源，用桌面物件比喻单边重仓的脆弱。"
+                if trades else "两人一边喝着热饮，一边顺着对话里的纠结拆解风险来源。"
             ),
             "bubbles": [
-                {"speaker": "mentor", "text": "你看这里！"},
-                {"speaker": "mentor", "text": "单票仓位太高，波动会很大。"},
+                {"speaker": "mentor", "text": "问题不在于买对了没。"},
+                {"speaker": "mentor", "text": "而是一次压太多容易慌！"},
             ],
-            "dialogue": "你看这里！单票仓位太高，波动会很大。",
-            "visual_prompt": "financial expert standing beside glowing classroom projector screen showing candlestick chart and risk curve, pointing earnestly",
+            "dialogue": "问题不在于买对了没，而是一次压太多容易慌！",
+            "visual_prompt": "medium shot at cafe counter mentor picking up two drink cups to compare risk balance playfully",
         },
         {
-            "title": "第 3 格・实操改进",
-            "caption": "理財專家在黑板畫出核心資產配置比例：寬基 ETF 打底，搭配精選科技龍頭與現金緩衝。",
+            "title": f"第 3 格・{picked_locs[2]}",
+            "caption": "顾问掏出随身便签画出配比草图：宽基 ETF 打底，搭配不同赛道龙头与现金缓冲。",
             "bubbles": [
-                {"speaker": "mentor", "text": "单只控制在三成以内。"},
-                {"speaker": "mentor", "text": "搭配 SPY 分散风险更稳！"},
+                {"speaker": "mentor", "text": "单只先压回三成内。"},
+                {"speaker": "mentor", "text": "配点 SPY 稳住心跳！"},
             ],
-            "dialogue": "单只控制在三成以内，搭配 SPY 分散风险更稳！",
-            "visual_prompt": "close-up of mentor drawing asset allocation pie chart on green classroom chalkboard while student takes notes attentively",
+            "dialogue": "单只先压回三成内，配点 SPY 稳住心跳！",
+            "visual_prompt": "top-down angle hands sketching simple allocation diagram on paper napkin beside iced latte",
         },
         {
-            "title": "第 4 格・黄昏顿悟",
-            "caption": "金黃晚霞照亮維港與教室窗邊，學生豁然開朗，準備用更理性的紀律開啟下一筆實戰交易。",
+            "title": f"第 4 格・{picked_locs[3]}",
+            "caption": "走出店门吹着海风，主角豁然开朗，两人击掌定下接下来的冷静交易纪律。",
             "bubbles": [
-                {"speaker": "student", "text": "原来分散配置这么重要！"},
-                {"speaker": "student", "text": "我马上去调一下组合。"},
+                {"speaker": "student", "text": "难怪之前总睡不好！"},
+                {"speaker": "student", "text": "回去我就把组合调匀。"},
             ],
-            "dialogue": "原来分散配置这么重要！我马上去调一下组合。",
-            "visual_prompt": "golden sunset light flooding classroom windows with dramatic glowing clouds, student smiling brightly with notebook, mentor giving thumbs up",
+            "dialogue": "难怪之前总睡不好！回去我就把组合调匀。",
+            "visual_prompt": "wide low-angle shot along harbour promenade both smiling brightly and high-fiving with energetic stride",
         },
     ]
 
-    title = f"{username} 的新海誠風・大學金融課堂實戰漫畫"
-    lesson = "透過課堂覆盤找出倉位集中與追高盲點，用寬基 ETF 搭配核心個股，穩步提升風險收益比。"
+    title = f"{username} 的{style_label}・实战漫谈漫画"
+    lesson = "透過課堂與生活場景覆盤，找出倉位集中與追高盲點，用跨賽道配置穩步提升風險收益比。"
     panels = default_panels
 
     ds_cfg = get_deepseek_config()
@@ -1784,6 +1969,10 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
         prompt_data = json.dumps(
             {
                 "username": username,
+                "art_style": style_label,
+                "narrative_structure_seed": picked_structure,
+                "suggested_locations": picked_locs,
+                "suggested_camera_actions": picked_actions,
                 "total": total,
                 "positions": positions[:5],
                 "recent_trades": trades[:6],
@@ -1801,28 +1990,29 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
                         {
                             "role": "system",
                             "content": (
-                                "你是新海诚动画风格的金融科技课程漫画编剧。全程使用标准普通话（简体中文，不要粤语）。"
-                                "主题固定为「年轻女理财专家老师与大学生在阳光大学教室里上课互动」，"
+                                f"你是富有创意的金融漫画编剧（当前用户选择画风：{style_label}）。全程使用标准普通话（简体中文，不要粤语）。\n"
+                                f"【本次随机创意引擎指定（务必打破常规！）】：\n"
+                                f"- 本篇强制采用的叙事结构：{picked_structure}\n"
+                                f"- 本篇推荐取景地点池（请穿插使用不同地点，绝不要千篇一律站在教室讲台与黑板前！）：{'、'.join(picked_locs)}\n"
+                                f"- 本篇分镜镜头与动作参考（每页必须换新景别、不同姿势与趣味道具互动）：{'；'.join(picked_actions)}\n"
                                 "【剧情取材硬性规则】：\n"
                                 "1. 必须严格根据输入中的 `recent_10_dialogues`（用户最近最多 10 次的对话内容）来编写漫画剧情、讨论的问题/股票与改进建议；\n"
                                 "2. 只使用这最近 10 次对话，绝不要提及、沿用或编造这 10 次对话之前的旧话题；\n"
                                 "3. `positions` 仅作当前账户背景参考，若某只持仓未在最近 10 次对话中讨论过不要喧宾夺主；仅在 `recent_10_dialogues` 为空时，才根据当前账户持仓生成入门教学漫画。\n"
-                                "请根据这最近 10 次对话与交易问题的复杂程度，**由你自主决定最合适的总页数（3~8 页）**：\n"
-                                "- 如果对话较少或问题简单，安排 3~4 页精炼故事；\n"
-                                "- 如果最近 10 次对话讨论了多只股票或明显投资误区，安排 5~7 页深入拆解（提问→展示问题→逐项剖析→黑板配比方案→实战举例→黄昏顿悟）！\n"
+                                "4. 自由决定最合适的总页数（3~8 页）与每一页的节奏转折，禁止套用固定八股「提问->黑板->黄昏顿悟」！\n"
                                 "严格输出纯 JSON（不要 Markdown 代码块）："
-                                '{"title":"漫画标题","lesson":"一句核心问题与改进总结",'
-                                '"panels":[{"title":"第1页标题","caption":"旁白与动作描写(18~38字，点出最近对话里提到的真实股票/问题)",'
+                                '{"title":"富有网感或故事感的漫画标题","lesson":"一句核心问题与改进总结",'
+                                '"panels":[{"title":"第1页短标题(含地点/悬念)","caption":"旁白与动作描写(18~38字，点出最近对话里提到的真实股票/问题)",'
                                 '"bubbles":[{"speaker":"student","text":"6~15字纯口语短句"},{"speaker":"mentor","text":"6~15字纯口语回应"}],'
-                                '"visual_prompt":"short English university classroom anime scene description with distinct camera angle and action"}]}'
+                                '"visual_prompt":"short English comic panel prompt specifying distinct camera angle (wide/low-angle/over-shoulder/top-down/close-up), expressive action pose, props, and vivid location matching art style"}]}'
                                 '\n重要：每个分镜放 2~3 个超短 bubbles 气泡；严禁在 bubbles 里写括号动作（如“（笑）”“（低头看手机）”）或说话人前缀（如“主角：”），动作描写一律写在 caption 里！'
                             ),
                         },
                         {"role": "user", "content": prompt_data},
                     ],
                     "response_format": {"type": "json_object"},
-                    "temperature": 0.65,
-                    "max_tokens": 1600,
+                    "temperature": 0.85,
+                    "max_tokens": 1700,
                 },
                 timeout=22,
             )
@@ -1848,10 +2038,12 @@ def generate_educational_comic_strip(story_context: dict[str, Any], gender: str 
             panel["bubbles"] = b_list
             panel["dialogue"] = " ".join(b["text"] for b in b_list)[:120]
 
-    rendered = generate_comic_strip_images(panels, gender=gender)
+    rendered = generate_comic_strip_images(panels, gender=gender, art_style=clean_art_style)
     return {
         "ok": True,
         "title": title,
         "lesson": lesson,
+        "art_style": clean_art_style,
+        "style_label": style_label,
         "panels": rendered,
     }

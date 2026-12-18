@@ -107,56 +107,92 @@ def _character_gender(character: str) -> str:
     return "female"
 
 
-def _build_comic_prompt(style_prompt: str, gender: str = "female", character: str = "") -> str:
+SHINKAI_DEFAULT_PREFIX = (
+    "Makoto Shinkai anime film art style, Your Name and Suzume aesthetic, "
+    "luminous atmospheric lighting, intricate painted background"
+)
+
+_CUSTOM_STYLE_HINTS: list[tuple[tuple[str, ...], str]] = [
+    (("吉卜力", "宮崎駿", "宫崎骏", "ghibli"), "Studio Ghibli hand-painted watercolor anime style, Hayao Miyazaki film aesthetic, lush organic textures"),
+    (("賽博", "赛博", "cyberpunk", "霓虹", "neon"), "cyberpunk anime comic art, glowing neon signage, rain-slicked reflections, high-contrast futuristic atmosphere"),
+    (("黑白", "熱血", "热血", "日漫", "manga", "少年"), "dynamic Japanese shonen black-and-white screentone manga ink art, expressive speedlines, crisp pen hatching"),
+    (("港漫", "manhua"), "retro Hong Kong manhua comic book art, bold inked brushwork, dramatic chiseled shading, cinematic painted colors"),
+    (("美漫", "漫威", "dc", "american comic"), "American graphic novel comic book style, bold ink outlines, vibrant halftone coloring, dynamic superhero panel framing"),
+    (("水墨", "國風", "国风", "古風", "古风", "ink wash"), "Chinese traditional ink-wash guofeng comic illustration, expressive calligraphy brushwork, poetic atmospheric wash"),
+    (("像素", "pixel", "8bit", "16bit"), "crisp 16-bit retro pixel art illustration, vibrant dithered palette, charming arcade game aesthetic"),
+    (("油畫", "油画", "梵高", "van gogh", "oil"), "expressive impasto oil-painting comic illustration, visible textured brushstrokes, rich painterly lighting"),
+    (("水彩", "watercolor"), "delicate hand-painted watercolor and ink comic illustration, soft paper grain, warm translucent washes"),
+    (("3d", "皮克斯", "pixar", "blender"), "stylized 3D animated feature film still, soft global illumination, expressive appealing character rendering"),
+    (("復古", "复古", "昭和", "80s", "90s", "vintage"), "retro 1980s cel-shaded anime film aesthetic, warm vintage film grain, classic city-pop palette"),
+]
+
+
+def resolve_art_style(art_style: str = "") -> tuple[str, str]:
+    """Return ``(english_image_prompt_prefix, display_label)``; defaults to Makoto Shinkai when blank."""
+    raw = (art_style or "").strip()[:80]
+    low = raw.lower()
+    if not raw or low in ("默认", "預設", "default", "新海诚", "新海誠", "新海诚风", "新海誠風", "makoto shinkai", "shinkai"):
+        return SHINKAI_DEFAULT_PREFIX, "新海诚风"
+
+    extras: list[str] = []
+    for keywords, eng in _CUSTOM_STYLE_HINTS:
+        if any(k in low for k in keywords):
+            extras.append(eng)
+    if extras:
+        prefix = f"{', '.join(extras[:2])}, custom art style requested: {raw}, expressive character acting, richly detailed illustration"
+    else:
+        prefix = f"{raw} comic art style, distinctive artistic rendering, expressive character acting, richly detailed illustration"
+    return prefix, raw[:24]
+
+
+def _build_comic_prompt(style_prompt: str, gender: str = "female", character: str = "", art_style: str = "") -> str:
     base = (style_prompt or "").strip()
     character = (character or "").strip()[:200]
+    style_prefix, _ = resolve_art_style(art_style)
     char_desc = (
         f"{character}, financial advisor character"
         if character
         else "young energetic Hong Kong female financial expert mentor in smart tailored navy blazer and white blouse"
     )
     if not base:
-        base = f"{char_desc}, smiling warmly across a sunlit Hong Kong desk overlooking Victoria Harbour and radiant clouds"
+        base = f"{char_desc}, smiling warmly across a sunlit Hong Kong desk overlooking Victoria Harbour"
     else:
         base = f"{char_desc}, {base}"
     return (
-        f"Makoto Shinkai anime film art style, Your Name and Suzume aesthetic, breathtaking luminous clouds and golden-hour sunlight, "
-        f"warm volumetric sunbeams streaming through floor-to-ceiling windows, intricate painted anime background, subtle cinematic lens flare, "
-        f"16:9 widescreen anime frame, {base}, expressive anime eyes, vibrant emotional atmosphere, no text, no watermark"
+        f"{style_prefix}, 16:9 widescreen comic frame, {base}, expressive eyes, vibrant atmosphere, "
+        f"no text, no speech bubbles, no watermark"
     )
 
 
-def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female") -> str:
+def _build_shinkai_classroom_prompt(scene_prompt: str, gender: str = "female", art_style: str = "") -> str:
+    style_prefix, _ = resolve_art_style(art_style)
     mentor_desc = "warm energetic young female financial expert mentor in smart navy blazer"
     return (
-        f"Makoto Shinkai anime film art style, Your Name and Weathering With You aesthetic, "
-        f"sunlit Hong Kong university classroom with towering golden-hour clouds outside large windows, "
-        f"warm volumetric sunbeams, floating dust motes, intricate painted anime classroom interior, "
-        f"{mentor_desc} teaching a university student in casual campus attire, {scene_prompt}, "
-        f"16:9 widescreen cinematic anime frame, vivid colors, gentle lens flare, no text, no speech bubbles, no watermark"
+        f"{style_prefix}, sunlit Hong Kong university classroom interior, "
+        f"{mentor_desc} interacting with a university student in casual campus attire, {scene_prompt}, "
+        f"16:9 widescreen cinematic comic frame, dynamic composition, no text, no speech bubbles, no watermark"
     )
 
 
-def _build_shinkai_story_prompt(scene_prompt: str) -> str:
-    """Build Makoto Shinkai real-life slice-of-life anime scene following the exact setting and action."""
+def _build_shinkai_story_prompt(scene_prompt: str, art_style: str = "") -> str:
+    """Build real-life slice-of-life comic scene honoring custom art style and dynamic setting/action."""
+    style_prefix, _ = resolve_art_style(art_style)
     return (
-        f"Makoto Shinkai anime film art style, Your Name and Weathering With You aesthetic, "
-        f"atmospheric contemporary Hong Kong everyday slice-of-life photography composition, dramatic glowing clouds and natural lighting, "
-        f"intricate painted realistic anime environment matching the scene: {scene_prompt}, "
-        f"expressive university student and/or young female financial advisor mentor in natural casual-smart attire, "
-        f"16:9 widescreen cinematic anime frame, rich emotional depth, no text, no speech bubbles, no watermark"
+        f"{style_prefix}, dynamic cinematic camera composition, rich contemporary everyday environment matching the scene: {scene_prompt}, "
+        f"expressive university student and/or young female financial advisor mentor in varied natural poses and gestures, "
+        f"16:9 widescreen comic panel, vibrant storytelling mood, no text, no speech bubbles, no watermark"
     )
 
 
-def _build_shinkai_ppt_prompt(scene_prompt: str) -> str:
-    """Build Makoto Shinkai modern seminar room scene beside a glowing widescreen presentation display."""
+def _build_shinkai_ppt_prompt(scene_prompt: str, art_style: str = "") -> str:
+    """Build seminar room / study presentation scene beside a glowing widescreen display."""
+    style_prefix, _ = resolve_art_style(art_style)
     mentor_desc = "warm intelligent young female financial mentor in smart tailored navy blazer"
     return (
-        f"Makoto Shinkai anime film art style, Your Name and Suzume aesthetic, "
-        f"modern sunlit Hong Kong university finance seminar studio with glass windows overlooking radiant clouds, "
+        f"{style_prefix}, modern sunlit finance seminar room or cozy study corner, "
         f"{mentor_desc} standing beside a glowing widescreen presentation screen displaying clean minimalist upward compounding curves and pie chart graphics, "
         f"{scene_prompt}, calm confident gesture toward the screen, "
-        f"16:9 widescreen cinematic anime frame, no text, no letters, no numbers, no speech bubbles, no watermark"
+        f"16:9 widescreen comic panel, no text, no letters, no numbers, no speech bubbles, no watermark"
     )
 
 
@@ -197,8 +233,8 @@ def _try_live_image_gen(prompt: str, seed: int, width: int = 896, height: int = 
 
 
 def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "", character: str = "",
-                          random_character: bool = False) -> dict[str, Any]:
-    """Generate a real-time 16:9 Makoto Shinkai comic advisor image.
+                          random_character: bool = False, art_style: str = "") -> dict[str, Any]:
+    """Generate a real-time 16:9 comic advisor image with optional custom art style (defaults to Makoto Shinkai).
 
     `character` = user-written character traits; `random_character` = let AI pick one at random.
     Without either, the default young female mentor is used.
@@ -208,18 +244,20 @@ def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "", charact
     if not character and random_character:
         character = pick_random_character()
     gender = _character_gender(character) if character else "female"
-    full_prompt = _build_comic_prompt(style_prompt, gender=gender, character=character)
+    _, style_label = resolve_art_style(art_style)
+    full_prompt = _build_comic_prompt(style_prompt, gender=gender, character=character, art_style=art_style)
     live = _try_live_image_gen(full_prompt, seed)
     if live:
         img_bytes, ctype = live
         token = f"c{secrets.token_hex(8)}"
-        label = (character or style_prompt or "新海誠風・維港女顧問").strip()[:28]
+        label = (character or style_prompt or f"{style_label}・維港顧問").strip()[:28]
         _cache_put(token, img_bytes, ctype, label)
         return {
             "ok": True,
             "avatar_url": f"/api/ai/avatar-image/{token}",
             "source": "live-ai",
             "style_label": f"即時漫畫・{label}",
+            "art_style": (art_style or "").strip()[:80],
             "gender": gender,
             "character": character,
             "seed": seed,
@@ -231,19 +269,21 @@ def generate_comic_avatar(style_prompt: str = "", exclude_url: str = "", charact
         "avatar_url": preset["url"],
         "source": "preset-comic",
         "style_label": preset["label"],
+        "art_style": (art_style or "").strip()[:80],
         "character": character,
         "gender": "female",
         "seed": seed,
     }
 
 
-def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url: str = "", character: str = "") -> dict[str, Any]:
+def generate_comic_scene(scene_prompt: str, gender: str = "female", exclude_url: str = "", character: str = "",
+                         art_style: str = "") -> dict[str, Any]:
     """Generate a dynamic story-driven comic scene matching the current conversation plot/action/location."""
     seed = secrets.randbelow(999_999) + 1
     clean_scene = (scene_prompt or "").strip()
     if not clean_scene:
         clean_scene = "leaning forward enthusiastically at a Hong Kong trading desk holding a glowing financial tablet"
-    full_prompt = _build_comic_prompt(clean_scene, gender=gender, character=character)
+    full_prompt = _build_comic_prompt(clean_scene, gender=gender, character=character, art_style=art_style)
     live = _try_live_image_gen(full_prompt, seed, width=1024, height=576, timeout=12)
     if live:
         img_bytes, ctype = live
@@ -295,37 +335,39 @@ def generate_comic_beats(beats: list[dict[str, str]]) -> list[dict[str, Any]]:
         return [f.result() for f in futs]
 
 
-def generate_classroom_comic_page(visual_prompt: str, page_num: int = 1, scene_mode: str = "classroom") -> dict[str, Any]:
-    """Generate a single Makoto Shinkai manga page on demand (`classroom`, `story`, or `ppt`)."""
-    visual = (visual_prompt or "").strip() or "teaching stock portfolio strategy at classroom podium"
+def generate_classroom_comic_page(visual_prompt: str, page_num: int = 1, scene_mode: str = "classroom",
+                                  art_style: str = "") -> dict[str, Any]:
+    """Generate a single comic/manga page on demand (`classroom`, `story`, or `ppt`) honoring custom `art_style`."""
+    visual = (visual_prompt or "").strip() or "teaching stock portfolio strategy in a lively city cafe"
     seed = secrets.randbelow(999_999) + 1
     mode = (scene_mode or "classroom").strip().lower()
+    _, style_label = resolve_art_style(art_style)
     if mode == "story":
-        full_prompt = _build_shinkai_story_prompt(visual)
+        full_prompt = _build_shinkai_story_prompt(visual, art_style=art_style)
     elif mode == "ppt":
-        full_prompt = _build_shinkai_ppt_prompt(visual)
+        full_prompt = _build_shinkai_ppt_prompt(visual, art_style=art_style)
     else:
-        full_prompt = _build_shinkai_classroom_prompt(visual, gender="female")
+        full_prompt = _build_shinkai_classroom_prompt(visual, gender="female", art_style=art_style)
     live = _try_live_image_gen(full_prompt, seed, width=896, height=512, timeout=14)
     if live:
         img_bytes, ctype = live
         token = f"k{secrets.token_hex(8)}"
-        _cache_put(token, img_bytes, ctype, f"新海诚课堂漫画第{page_num}页")
-        return {"ok": True, "image_url": f"/api/ai/avatar-image/{token}", "source": "live-ai"}
+        _cache_put(token, img_bytes, ctype, f"{style_label}漫画第{page_num}页")
+        return {"ok": True, "image_url": f"/api/ai/avatar-image/{token}", "source": "live-ai", "art_style": (art_style or "").strip()[:80]}
     preset = _pick_preset(visual, gender_hint="female")
-    return {"ok": True, "image_url": preset["url"], "source": "preset-comic"}
+    return {"ok": True, "image_url": preset["url"], "source": "preset-comic", "art_style": (art_style or "").strip()[:80]}
 
 
-def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female") -> list[dict[str, Any]]:
-    """Generate first page immediately; remaining pages return visual_prompt for fast on-demand page-turn loading."""
+def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "female", art_style: str = "") -> list[dict[str, Any]]:
+    """Generate first page immediately in `story` mode; remaining pages load on demand with custom `art_style`."""
     total = min(len(panels), 8)
     out: list[dict[str, Any]] = []
     for idx, panel in enumerate(panels[:total]):
-        visual = str(panel.get("visual_prompt") or panel.get("caption") or "teaching stock portfolio strategy at classroom podium")
+        visual = str(panel.get("visual_prompt") or panel.get("caption") or "animated discussion in a lively city setting")
         img_url = ""
         src = "pending"
         if idx == 0:
-            res = generate_classroom_comic_page(visual, page_num=1)
+            res = generate_classroom_comic_page(visual, page_num=1, scene_mode="story", art_style=art_style)
             img_url = res["image_url"]
             src = res["source"]
         out.append({
@@ -337,5 +379,6 @@ def generate_comic_strip_images(panels: list[dict[str, Any]], gender: str = "fem
             "visual_prompt": visual,
             "image_url": img_url,
             "source": src,
+            "art_style": (art_style or "").strip()[:80],
         })
     return out

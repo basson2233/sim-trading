@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -75,7 +76,7 @@ def ensure_lesson_schema(db: Any) -> None:
         "CREATE TABLE IF NOT EXISTS ai_lessons ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, level INTEGER NOT NULL, "
         "title TEXT NOT NULL, markdown TEXT NOT NULL, comic_title TEXT, created_at TEXT NOT NULL, "
-        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT, hints_json TEXT)"
+        "quiz_json TEXT, quiz_attempt_json TEXT, pages_json TEXT, director_note TEXT, hints_json TEXT, art_style TEXT)"
     )
     cols = {r[1] for r in db.execute("PRAGMA table_info(ai_lessons)").fetchall()}
     if "quiz_json" not in cols:
@@ -88,13 +89,18 @@ def ensure_lesson_schema(db: Any) -> None:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN director_note TEXT")
     if "hints_json" not in cols:
         db.execute("ALTER TABLE ai_lessons ADD COLUMN hints_json TEXT")
+    if "art_style" not in cols:
+        db.execute("ALTER TABLE ai_lessons ADD COLUMN art_style TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_lessons_user ON ai_lessons(username, id)")
 
     db.execute(
         "CREATE TABLE IF NOT EXISTS ai_comics ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, title TEXT NOT NULL, "
-        "lesson_tip TEXT, panels_json TEXT NOT NULL, created_at TEXT NOT NULL)"
+        "lesson_tip TEXT, panels_json TEXT NOT NULL, created_at TEXT NOT NULL, art_style TEXT)"
     )
+    comic_cols = {r[1] for r in db.execute("PRAGMA table_info(ai_comics)").fetchall()}
+    if "art_style" not in comic_cols:
+        db.execute("ALTER TABLE ai_comics ADD COLUMN art_style TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS idx_ai_comics_user ON ai_comics(username, id)")
 
     db.execute(
@@ -792,6 +798,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
     )
     pages_raw = row[8] if len(row) > 8 else None
     director_note = (row[9] if len(row) > 9 else None) or ""
+    art_style = (row[10] if len(row) > 10 else None) or ""
     lv = max(1, min(5, int(level_raw)))
 
     quiz_list: list[dict[str, Any]] | None = None
@@ -861,6 +868,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         "level_topic": LEVELS[lv - 1]["topic"],
         "title": title,
         "director_note": director_note,
+        "art_style": art_style,
         "markdown": markdown,
         "pages": pages,
         "comic_title": comic_title or "",
@@ -873,7 +881,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
 def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     ensure_lesson_schema(db)
     row = db.execute(
-        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
+        "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
         "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
         (username,),
     ).fetchone()
@@ -887,13 +895,13 @@ def _get_raw_quiz(db: Any, username: str, lesson_id: int | None = None) -> tuple
     ensure_lesson_schema(db)
     if lesson_id is not None:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
             "FROM ai_lessons WHERE username = ? AND id = ?",
             (username, int(lesson_id)),
         ).fetchone()
     else:
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
             "FROM ai_lessons WHERE username = ? ORDER BY id DESC LIMIT 1",
             (username,),
         ).fetchone()
@@ -918,13 +926,14 @@ def _save_lesson(
     quiz_list: list[dict[str, Any]],
     pages: list[dict[str, Any]],
     director_note: str = "",
+    art_style: str = "",
 ) -> int:
     ensure_lesson_schema(db)
     now = datetime.now(timezone.utc).isoformat()
     # Keep previous lessons so users can revisit past manga textbooks in 生成記錄
     cur = db.execute(
-        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note) "
-        "VALUES (?,?,?,?,?,?,?,NULL,?,?)",
+        "INSERT INTO ai_lessons(username, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style) "
+        "VALUES (?,?,?,?,?,?,?,NULL,?,?,?)",
         (
             username,
             level,
@@ -935,6 +944,7 @@ def _save_lesson(
             json.dumps(quiz_list, ensure_ascii=False),
             json.dumps(pages, ensure_ascii=False),
             director_note or "",
+            (art_style or "").strip()[:80],
         ),
     )
     return int(cur.lastrowid)
@@ -949,13 +959,14 @@ def save_comic_record(db: Any, username: str, comic: dict[str, Any]) -> int:
         if isinstance(p, dict) and p.get("image_url"):
             persist_avatar_token(db, str(p["image_url"]))
     cur = db.execute(
-        "INSERT INTO ai_comics(username, title, lesson_tip, panels_json, created_at) VALUES (?,?,?,?,?)",
+        "INSERT INTO ai_comics(username, title, lesson_tip, panels_json, created_at, art_style) VALUES (?,?,?,?,?,?)",
         (
             username,
             str(comic.get("title") or "我的投資實戰課堂漫畫")[:120],
             str(comic.get("lesson") or "")[:300],
             json.dumps(panels, ensure_ascii=False),
             now,
+            str(comic.get("art_style") or "").strip()[:80],
         ),
     )
     return int(cur.lastrowid)
@@ -1091,7 +1102,7 @@ def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) ->
     ensure_lesson_schema(db)
     if kind == "comic":
         row = db.execute(
-            "SELECT id, title, lesson_tip, panels_json, created_at FROM ai_comics WHERE id = ? AND username = ?",
+            "SELECT id, title, lesson_tip, panels_json, created_at, art_style FROM ai_comics WHERE id = ? AND username = ?",
             (int(item_id), username),
         ).fetchone()
         if not row:
@@ -1107,10 +1118,11 @@ def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) ->
             "lesson": row[2] or "",
             "panels": panels,
             "created_at": row[4],
+            "art_style": row[5] or "",
         }
     if kind == "lesson":
         row = db.execute(
-            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note "
+            "SELECT id, level, title, markdown, comic_title, created_at, quiz_json, quiz_attempt_json, pages_json, director_note, art_style "
             "FROM ai_lessons WHERE id = ? AND username = ?",
             (int(item_id), username),
         ).fetchone()
@@ -1244,15 +1256,32 @@ def _extract_json_obj(raw: str) -> dict[str, Any] | None:
         return obj if isinstance(obj, dict) else None
 
 
+_STORY_LOCATIONS = [
+    "港大宿舍・深夜", "校园烘焙咖啡厅", "叮叮车上层靠窗", "天星小轮甲板",
+    "茶餐厅卡座", "独立书店木桌旁", "大学天台花园", "维港夜跑休息长椅",
+    "便利店深夜吧台", "图书馆玻璃自习区", "美术馆休闲中庭", "雨天校园连廊",
+]
+_PPT_VENUES = ["创客玻璃白板室", "咖啡馆投影角落", "图书馆研讨室", "导师工作室大屏"]
+_PPT_SLOT_PAIRS = [(2, 4), (3, 4), (2, 3), (3, 5)]
+
+
 def _agent1_plan_curriculum_story(
     level_hint: int,
     prev_level: int | None,
     comic: dict[str, Any],
     story: dict[str, Any],
     cfg: dict[str, Any],
+    art_style: str = "",
 ) -> dict[str, Any]:
-    """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a grounded story + PPT outline."""
+    """Agent 1 (教学总策划与剧情导演): analyzes portfolio/behavior first and crafts a varied story + PPT outline."""
     from .cloud_store import group_recent_chat_turns
+    from .comic_avatar import resolve_art_style
+
+    rng = secrets.SystemRandom()
+    _, style_label = resolve_art_style(art_style)
+    picked_story_locs = rng.sample(_STORY_LOCATIONS, 3)
+    ppt_venue = rng.choice(_PPT_VENUES)
+    ppt_slots = rng.choice(_PPT_SLOT_PAIRS)
 
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
@@ -1270,6 +1299,10 @@ def _agent1_plan_curriculum_story(
         {
             "previous_level": prev_level,
             "suggested_level": level_hint,
+            "art_style": style_label,
+            "random_story_locations": picked_story_locs,
+            "random_ppt_venue": ppt_venue,
+            "random_ppt_pages": list(ppt_slots),
             "comic_title": comic.get("title"),
             "comic_lesson": comic.get("lesson"),
             "total": story.get("total"),
@@ -1282,21 +1315,21 @@ def _agent1_plan_curriculum_story(
         default=str,
     )
     system = (
-        "你是【Agent 1：投资课程总策划与生活剧情导演】。你的任务不是直接写正文，而是先冷静思考用户的真实盲点，"
-        "然后规划一份「真实日常生活剧情 + 长期投资概念 PPT」混合教学蓝图给下一个编剧 Agent。全程使用标准普通话（简体中文，不要粤语）。\n"
+        f"你是【Agent 1：投资课程总策划与生活剧情导演】（本课画风：{style_label}）。你的任务不是直接写正文，而是先冷静思考用户的真实盲点，"
+        "然后规划一份「新鲜不重复的真实生活剧情 + 长期投资概念 PPT」混合教学蓝图给下一个编剧 Agent。全程使用标准普通话（简体中文，不要粤语）。\n"
         f"课程 5 级体系：{levels_desc}\n"
         "思考要求：\n"
         "1. 结合用户真实持仓/买卖/对话与漫画，确定最合适的等级 level（一般等于 previous_level 或升 1 级，绝不跳级）。\n"
         "2. 选定 1 个必须纠正或强化的「长期投资核心理念」(long_term_concept)，例如：时间复利、少做短线择时、跨行业低相关性、企业护城河、回撤非对称数学、核心-卫星配置。\n"
-        "3. 设计 5 页教学结构(outline)：\n"
-        "   - 第 1、2 页与第 5 页必须是贴近大学生/年轻投资者真实生活的【story 真实情景】（如：深夜宿舍看美股开盘、校园咖啡厅讨论、图书馆自习室、地铁通勤、维港黄昏散步等），绝不能千篇一律站在讲台说教！\n"
-        "   - location 字段必须简短干净（最多 8 个字，如「港大宿舍·深夜」「维港海滨·黄昏」），严禁在 location 里写括号画面说明！\n"
-        "   - 第 3、4 页必须是【ppt 课件讲解页】（在理财导师研讨室用清晰 PPT 讲透长期投资原理与用户组合数字对比）。\n"
+        "3. 设计 5 页结构各异的教学蓝图(outline)，打破固定模板：\n"
+        f"   - 其中 3 页【story 真实情景】优先使用本次随机指派地点：{'、'.join(picked_story_locs)}（可自由用倒叙、吐槽对比、生活比喻等不同手法，绝不要千篇一律站讲台说教！）；\n"
+        "   - location 字段必须简短干净（最多 8 个字），严禁写括号画面说明；\n"
+        f"   - 第 {ppt_slots[0]} 页与第 {ppt_slots[1]} 页必须是【ppt 课件讲解页】（地点：{ppt_venue}，用清晰 PPT 讲透长期投资原理与用户组合数字对比）。\n"
         "严格输出纯 JSON（不要代码块）："
         '{"level":1,"director_note":"80字内策划诊断与教学意图",'
         '"long_term_concept":"本课聚焦的长期投资核心理念",'
         '"lesson_title":"本课教材标题",'
-        '"outline":[{"page":1,"mode":"story","location":"港大宿舍·深夜","beat":"剧情与情绪冲突"},{"page":2,"mode":"story","location":"校园咖啡厅","beat":"日常对话引发思考"},{"page":3,"mode":"ppt","location":"导师研讨室","slide_focus":"PPT页1主题"},{"page":4,"mode":"ppt","location":"导师研讨室","slide_focus":"PPT页2主题"},{"page":5,"mode":"story","location":"维港海滨·黄昏","beat":"豁然开朗并落地行动"}]}'
+        f'"outline":[{{"page":1,"mode":"story","location":"{picked_story_locs[0]}","beat":"开篇冲突或生活隐喻"}},{{"page":2,"mode":"{"ppt" if 2 in ppt_slots else "story"}","location":"{ppt_venue if 2 in ppt_slots else picked_story_locs[1]}","beat":"承接推进"}},{{"page":3,"mode":"{"ppt" if 3 in ppt_slots else "story"}","location":"{ppt_venue if 3 in ppt_slots else picked_story_locs[1]}","beat":"原理拆解或日常顿悟"}},{{"page":4,"mode":"{"ppt" if 4 in ppt_slots else "story"}","location":"{ppt_venue if 4 in ppt_slots else picked_story_locs[2]}","beat":"实操对比"}},{{"page":5,"mode":"{"ppt" if 5 in ppt_slots else "story"}","location":"{ppt_venue if 5 in ppt_slots else picked_story_locs[2]}","beat":"行动收尾"}}]}}'
     )
     try:
         r = requests.post(
@@ -1306,7 +1339,7 @@ def _agent1_plan_curriculum_story(
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
                 "response_format": {"type": "json_object"},
-                "temperature": 0.65,
+                "temperature": 0.78,
                 "max_tokens": 900,
             },
             timeout=25,
@@ -1332,8 +1365,12 @@ def _agent2_author_courseware(
     comic: dict[str, Any],
     story: dict[str, Any],
     cfg: dict[str, Any],
+    art_style: str = "",
 ) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
-    """Agent 2 (新海诚真实剧情编剧与长期投资 PPT 制作 Agent): turns Agent 1's blueprint into pages, quiz & 3 picks."""
+    """Agent 2 (剧情漫画编剧与长期投资 PPT 制作 Agent): turns Agent 1's blueprint into varied pages, quiz & 3 picks."""
+    from .comic_avatar import resolve_art_style
+
+    _, style_label = resolve_art_style(art_style)
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
     candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
@@ -1343,6 +1380,7 @@ def _agent2_author_courseware(
     payload = json.dumps(
         {
             "director_plan": plan,
+            "art_style": style_label,
             "comic": {
                 "title": comic.get("title"),
                 "lesson": comic.get("lesson"),
@@ -1357,20 +1395,20 @@ def _agent2_author_courseware(
         default=str,
     )
     system = (
-        "你是【Agent 2：新海诚真实剧情漫画编剧 + 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
+        f"你是【Agent 2：真实生活剧情漫画编剧（当前画风：{style_label}）+ 长期投资 PPT 课件制作师】。全程使用标准普通话（简体中文，不要粤语）。\n"
         "请严格按照 director_plan 中的策划蓝图(outline)创作最终教材：\n"
         "1. pages（5 页）：标题依次以「第一步：…」「第二步：…」开头，每页必须包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles(对话气泡数组)、caption、key_point、visual_prompt。\n"
         "   - bubbles 对话气泡规则（非常重要！）：\n"
         "     * story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡；每句仅 6~16 个字（绝不长篇大论！）。\n"
         "     * 格式：[{\"speaker\":\"student\"|\"mentor\",\"text\":\"纯口语短句\"}]。\n"
         "     * 严禁在 text 里写任何括号动作提示（如「主角（边走边打字）」「（叹气）」）或人物前缀（如「主角：」「老师：」）！气泡内只能是角色真实开口说的话；动作、手机备忘录、风景描写全部写进 caption 和 visual_prompt！\n"
-        "   - 对于 mode=\"ppt\" 页（务必按蓝图生成 2 页 PPT）：除了导师短句 bubbles，必须包含完整 ppt_slide 对象：\n"
+        "   - 对于 mode=\"ppt\" 页（按蓝图安排 2 页 PPT）：除了导师短句 bubbles，必须包含完整 ppt_slide 对象：\n"
         "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1(含长期投资原理或复利/回撤直觉)\",\"要点2(结合用户真实持仓)\",\"要点3(可执行纪律)\"]}\n"
-        "   - visual_prompt：简短英文画面描述（story 页写具体真实生活地点与人物神态；ppt 页写导师在研讨室投影屏前讲解）。\n"
+        "   - visual_prompt：简短英文画面描述——**每一页必须切换不同镜头景别（overhead/over-shoulder/low-angle/close-up/wide）与具体有趣的人物动作或道具互动**，绝不套用站讲台或看海夕阳的老套构图！\n"
         "2. questions（5 道单选题）：紧扣本课 PPT 长期投资概念与用户真实组合，每题 A/B/C/D 四选一、answer、explain。\n"
         "3. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期配置、能互补用户当前持仓的美股，并写一句 portfolio_summary。\n"
         "严格输出纯 JSON（不要代码块）："
-        '{"title":"本课标题","pages":[{"mode":"story","location":"港大宿舍","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"},{"speaker":"mentor","text":"6~16字回应"}],"caption":"旁白与动作场景描写","key_point":"本页重点","visual_prompt":"..."}],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
+        '{"title":"本课标题","pages":[{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"},{"speaker":"mentor","text":"6~16字回应"}],"caption":"旁白与动作场景描写","key_point":"本页重点","visual_prompt":"..."}],"questions":[...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
     )
     try:
         r = requests.post(
@@ -1380,7 +1418,7 @@ def _agent2_author_courseware(
                 "model": cfg["model"],
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": payload}],
                 "response_format": {"type": "json_object"},
-                "temperature": 0.55,
+                "temperature": 0.72,
                 "max_tokens": 3600,
             },
             timeout=55,
@@ -1416,6 +1454,7 @@ def _llm_lesson(
     prev_level: int | None,
     comic: dict[str, Any],
     story: dict[str, Any],
+    art_style: str = "",
 ) -> tuple[int, str, str, list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]], str] | None:
     """Two-agent collaborative pipeline: Agent 1 plans authentic story + long-term PPT -> Agent 2 authors courseware."""
     from .ai_agent import get_deepseek_config
@@ -1423,8 +1462,8 @@ def _llm_lesson(
     cfg = get_deepseek_config()
     if not cfg.get("enabled"):
         return None
-    plan = _agent1_plan_curriculum_story(level_hint, prev_level, comic, story, cfg)
-    return _agent2_author_courseware(plan, comic, story, cfg)
+    plan = _agent1_plan_curriculum_story(level_hint, prev_level, comic, story, cfg, art_style=art_style)
+    return _agent2_author_courseware(plan, comic, story, cfg, art_style=art_style)
 
 
 def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str, Any] | None, level: int = 1) -> tuple[str, list[dict[str, Any]]]:
@@ -1482,16 +1521,23 @@ def _llm_recommendations(positions: list[dict[str, Any]] | None, total: dict[str
     return _fallback_recommendations(positions)
 
 
-def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], story: dict[str, Any]) -> dict[str, Any]:
+def generate_lesson_from_comic(
+    db: Any,
+    username: str,
+    comic: dict[str, Any],
+    story: dict[str, Any],
+    art_style: str = "",
+) -> dict[str, Any]:
     """Generate + persist a new personalised manga textbook lesson, its 5-question quiz, and 3 stock recommendations."""
     from .comic_avatar import generate_classroom_comic_page
 
+    clean_art_style = (art_style or str(comic.get("art_style") or "")).strip()[:80]
     prev = get_latest_lesson(db, username)
     prev_level = prev["level"] if prev else None
     hint = prev_level if prev_level is not None else _next_level(None, story)
     positions = story.get("positions") or []
 
-    res = _llm_lesson(hint, prev_level, comic, story)
+    res = _llm_lesson(hint, prev_level, comic, story, art_style=clean_art_style)
     if res:
         level, title, md, pages, quiz_list, summary, recs, director_note = res
     else:
@@ -1503,13 +1549,14 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
         quiz_list = _fallback_quiz(level, comic, story)
         summary, recs = _fallback_recommendations(positions)
 
-    # Render page 1 illustration immediately using its real-life story (or ppt) scene_mode
+    # Render page 1 illustration immediately using its real-life story (or ppt) scene_mode and custom art_style
     if pages and not pages[0].get("image_url"):
         try:
             p1 = generate_classroom_comic_page(
                 pages[0].get("visual_prompt") or pages[0].get("caption") or "",
                 page_num=1,
                 scene_mode=pages[0].get("mode") or "story",
+                art_style=clean_art_style,
             )
             if p1 and p1.get("image_url"):
                 pages[0]["image_url"] = p1["image_url"]
@@ -1521,6 +1568,7 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
     lesson_id = _save_lesson(
         db, username, level, title, md, str(comic.get("title") or ""), quiz_list, pages,
         director_note=director_note,
+        art_style=clean_art_style,
     )
     save_recommendations(
         db,
@@ -1534,16 +1582,25 @@ def generate_lesson_from_comic(db: Any, username: str, comic: dict[str, Any], st
     return get_latest_lesson(db, username) or {}
 
 
-def schedule_lesson_generation(db: Any, username: str, comic: dict[str, Any], story: dict[str, Any], on_done=None) -> None:
+def schedule_lesson_generation(
+    db: Any,
+    username: str,
+    comic: dict[str, Any],
+    story: dict[str, Any],
+    on_done=None,
+    art_style: str = "",
+) -> None:
     """Run lesson generation in the background so the comic is not delayed."""
     with _gen_lock:
         if username in _generating:
             return
         _generating.add(username)
 
+    clean_art_style = (art_style or str(comic.get("art_style") or "")).strip()[:80]
+
     def _run():
         try:
-            generate_lesson_from_comic(db, username, comic, story)
+            generate_lesson_from_comic(db, username, comic, story, art_style=clean_art_style)
             if on_done:
                 on_done()
         except Exception as exc:  # noqa: BLE001
@@ -1636,11 +1693,16 @@ def generate_quiz_question_hint(
     lesson_id: int | None = None,
     stem: str = "",
     choices: list[dict[str, Any]] | None = None,
+    art_style: str = "",
 ) -> dict[str, Any]:
     """Generate (and cache) a non-spoiler Manga-Style PPT hint card for a single quiz question."""
+    from .comic_avatar import resolve_art_style
+
     ensure_lesson_schema(db)
     qid = str(question_id or "").strip()
     qnum = max(1, int(question_num or 1))
+    clean_art_style = (art_style or "").strip()[:80]
+    _, style_label = resolve_art_style(clean_art_style)
     if not qid:
         raise ValueError("缺少題目 ID，無法生成提示")
 
@@ -1690,7 +1752,11 @@ def generate_quiz_question_hint(
             lv = max(1, min(5, int(row_lv or 1)))
             lesson_title = str(row_title or "AI 专属教材").strip()
             cached = hints_map.get(qid)
-            if isinstance(cached, dict) and isinstance(cached.get("ppt_slide"), dict):
+            if (
+                isinstance(cached, dict)
+                and isinstance(cached.get("ppt_slide"), dict)
+                and (cached.get("art_style") or "") == clean_art_style
+            ):
                 return {"ok": True, "cached": True, "lesson_id": resolved_lesson_id, "hint": cached}
 
     if matched_q is not None:
@@ -1740,8 +1806,9 @@ def generate_quiz_question_hint(
         "dialogue": " ".join(b["text"] for b in fallback_bubbles),
         "caption": f"理财导师在研讨室投影幕前圈出第 {qnum} 题的核心概念，引导你用排除法找出兼顾分散与长期纪律的答案。",
         "key_point": "避开「满仓梭哈、永不亏损、凭情绪操作」等极端陷阱，紧扣长期风险控制。",
-        "visual_prompt": "Makoto Shinkai anime young female finance mentor in sunlit university seminar room pointing gently at glowing holographic PPT chart on projector screen, warm encouraging smile",
+        "visual_prompt": "young female finance mentor in sunlit seminar room pointing gently at glowing holographic PPT chart on projector screen, warm encouraging smile",
         "ppt_slide": fallback_slide,
+        "art_style": clean_art_style,
         "image_url": "",
         "source": "pending",
     }
@@ -1766,7 +1833,7 @@ def generate_quiz_question_hint(
             ensure_ascii=False,
         )
         llm_sys = (
-            "你是新海诚漫画风格的大学女理财导师，在研讨室投影屏前用【一页漫画风格 PPT】给正在做小测的学生提供解题提示。"
+            f"你是【{style_label}】漫画风格的大学女理财导师，在研讨室投影屏前用【一页漫画风格 PPT】给正在做小测的学生提供解题提示。"
             "全程使用标准普通话（简体中文，不要粤语）。\n"
             "【防剧透铁律（极其重要）】：\n"
             "1. 绝对禁止直接说出正确选项字母（严禁出现“选A/B/C/D”“答案是…”“某项正确”），也不要逐字照抄正确选项原文！\n"
@@ -1777,7 +1844,7 @@ def generate_quiz_question_hint(
             '"bubbles":[{"speaker":"mentor","text":"6~15字亲切点拨短句"},{"speaker":"mentor","text":"6~15字启发思考短句"}],'
             '"caption":"18~36字研讨室导师指着PPT点拨的场景描写",'
             '"key_point":"14~26字破题口诀",'
-            '"visual_prompt":"short English Makoto Shinkai anime scene of young female finance mentor in sunlit seminar room pointing at glowing PPT slide on projector screen",'
+            '"visual_prompt":"short English comic scene of young female finance mentor pointing at glowing PPT slide on projector screen with distinct gesture",'
             '"metric_left":{"label":"常见直觉误区","value":"6~14字误区概括"},'
             '"metric_right":{"label":"正确思考锚点","value":"6~14字核心原则"},'
             '"bullets":["原理提示：…","排除法线索：…","自我检验反问：…"]}'

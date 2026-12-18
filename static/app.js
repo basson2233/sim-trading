@@ -758,13 +758,22 @@ function wireAiCompanion() {
   if ($("#tradeAiFsBtn")) $("#tradeAiFsBtn").addEventListener("click", () => setAiFullscreen(true));
   if ($("#fsExitBtn")) $("#fsExitBtn").addEventListener("click", () => setAiFullscreen(false));
 
+  function curArtStyle() {
+    return typeof window.getSimArtStyle === "function" ? window.getSimArtStyle() : "";
+  }
+
   async function swapTradeComicAvatar() {
     const btns = [$("#tradeSwapAvatarBtn"), $("#fsSwapAvatarBtn")].filter(Boolean);
     btns.forEach((b) => { b.disabled = true; });
     try {
       const d = await api("/api/ai/avatar/generate", {
         method: "POST",
-        body: {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), character: tradeAiCtrl.getCharacter()},
+        body: {
+          style_prompt: "",
+          exclude_url: tradeAiCtrl.getAvatarUrl(),
+          character: tradeAiCtrl.getCharacter(),
+          art_style: curArtStyle(),
+        },
       });
       if (d && d.avatar_url) tradeAiCtrl.setAvatarUrl(d.avatar_url, d.style_label, d.gender);
     } catch {}
@@ -793,14 +802,15 @@ function wireAiCompanion() {
     function close() { modal.classList.add("hidden"); }
     async function generate(mode) {
       const text = descEl.value.trim();
+      const style = curArtStyle();
       let body;
       if (mode === "reset") {
         tradeAiCtrl.setCharacter("");
-        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl()};
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), art_style: style};
       } else if (mode === "random" || !text) {
-        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), random_character: true};
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), random_character: true, art_style: style};
       } else {
-        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), character: text};
+        body = {style_prompt: "", exclude_url: tradeAiCtrl.getAvatarUrl(), character: text, art_style: style};
       }
       setBusy(true, "角色生成中，約 3 秒…");
       try {
@@ -824,7 +834,7 @@ function wireAiCompanion() {
     modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
   })();
 
-  const comicBook = {comicId: null, panels: [], index: 0, loadingMap: {}};
+  const comicBook = {comicId: null, panels: [], index: 0, loadingMap: {}, artStyle: ""};
 
   function ensureComicPageImage(idx) {
     const p = comicBook.panels[idx];
@@ -835,9 +845,11 @@ function wireAiCompanion() {
       body: {
         visual_prompt: p.visual_prompt || p.caption || "",
         page_num: idx + 1,
+        scene_mode: "story",
         record_kind: comicBook.comicId ? "comic" : "",
         record_id: comicBook.comicId,
         page_index: idx,
+        art_style: comicBook.artStyle || curArtStyle(),
       },
     })
       .then((res) => {
@@ -872,9 +884,10 @@ function wireAiCompanion() {
       body.classList.add(flipDir === "next" ? "flip-next" : "flip-prev");
     }
 
+    const styleLabel = (comicBook.artStyle || curArtStyle()) || "新海誠（預設）";
     const imgHtml = p.image_url
       ? `<img src="${p.image_url}" alt="">`
-      : `<div class="comic-page-loading">🎨 正在繪製第 ${comicBook.index + 1} 頁新海誠漫畫…</div>`;
+      : `<div class="comic-page-loading">🎨 正在以「${esc(styleLabel)}」繪製第 ${comicBook.index + 1} 頁漫畫…</div>`;
     const chapterTitle = (window.SimComicBubbles ? window.SimComicBubbles.cleanLocation(p.title) : p.title) || (`第 ${comicBook.index + 1} 頁`);
     body.innerHTML =
       `<div class="manga-chapter-bar">` +
@@ -910,7 +923,9 @@ function wireAiCompanion() {
     const lessonEl = $("#comicStripLesson");
     if (!modal || !data) return;
     modal.classList.remove("hidden");
+    if (typeof window.syncSimArtStyleUi === "function") window.syncSimArtStyleUi();
     comicBook.comicId = data.id || data.comic_id || null;
+    comicBook.artStyle = data.art_style || "";
     comicBook.panels = data.panels || [];
     comicBook.index = 0;
     comicBook.loadingMap = {};
@@ -928,20 +943,25 @@ function wireAiCompanion() {
     const lessonEl = $("#comicStripLesson");
     if (!modal || !body) return;
     modal.classList.remove("hidden");
+    if (typeof window.syncSimArtStyleUi === "function") window.syncSimArtStyleUi();
     if (nav) nav.classList.add("hidden");
+    const chosenStyle = curArtStyle();
+    const styleName = chosenStyle || "新海誠（預設）";
     comicBook.comicId = null;
+    comicBook.artStyle = chosenStyle;
     comicBook.panels = [];
     comicBook.index = 0;
     comicBook.loadingMap = {};
-    titleEl.textContent = "🎨 正在創作你的投資教育漫畫…";
-    lessonEl.textContent = "AI 正在讀取你最近 10 次對話內容（不包含更早紀錄），自動規劃頁數並繪製第 1 頁（約 4–6 秒）";
-    body.innerHTML = `<div class="comic-page-loading" style="min-height:320px">⏳ AI 編劇構思頁數與新海誠分鏡中…</div>`;
+    titleEl.textContent = `🎨 正在以「${styleName}」創作投資故事漫畫…`;
+    lessonEl.textContent = "AI 正在讀取你最近 10 次對話內容（不包含更早紀錄），隨機構思劇情結構與分鏡（約 4–6 秒）";
+    body.innerHTML = `<div class="comic-page-loading" style="min-height:320px">⏳ AI 編劇隨機策劃劇情結構、場景動作與 ${esc(styleName)} 分鏡中…</div>`;
     try {
       const data = await api("/api/ai/comic-strip", {
         method: "POST",
-        body: {gender: "female"},
+        body: {gender: "female", art_style: chosenStyle},
       });
       comicBook.comicId = data.comic_id || null;
+      comicBook.artStyle = data.art_style != null ? data.art_style : chosenStyle;
       comicBook.panels = data.panels || [];
       titleEl.textContent = `📖 ${data.title || "我的投資實戰課堂漫畫"}（共 ${comicBook.panels.length} 頁）`;
       lessonEl.textContent = "💡 核心財商重點：" + (data.lesson || "");

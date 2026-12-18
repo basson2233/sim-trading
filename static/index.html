@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261217g">
+<link rel="stylesheet" href="/static/style.css?v=20261218a">
 </head>
 <body>
 <header class="topbar">
@@ -264,15 +264,30 @@
 
 <div id="comicStripModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="投資教育漫畫書">
   <div class="modal-box comic-modal-box">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;flex-wrap:wrap">
       <div>
-        <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰課堂漫畫</h2>
-        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 僅根據你最近 10 次對話內容自動決定頁數並繪製</div>
+        <h2 id="comicStripTitle" style="margin:0">📖 我的投資實戰故事漫畫</h2>
+        <div id="comicStripLesson" class="muted" style="font-size:12px;margin-top:4px">AI 僅根據你最近 10 次對話內容自動決定頁數、隨機劇情結構與畫風</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" id="comicLibraryBtn" class="btn ghost small">📚 歷史記錄</button>
         <button type="button" id="comicRegenBtn" class="btn ghost small">🔄 重新繪製</button>
         <button type="button" id="comicCloseBtn" class="btn small">✕ 關閉</button>
+      </div>
+    </div>
+    <div class="art-style-bar">
+      <div class="art-style-row">
+        <label for="comicArtStyleInput">🎨 自定義畫風：</label>
+        <input id="comicArtStyleInput" type="text" class="art-style-input" maxlength="60" placeholder="輸入任意畫風（留空預設新海誠，如：吉卜力水彩、賽博朋克、熱血黑白日漫、復古港漫）">
+      </div>
+      <div class="art-style-chips" aria-label="快速畫風選擇">
+        <button type="button" class="art-style-chip on" data-art-style="">✨ 新海誠（預設）</button>
+        <button type="button" class="art-style-chip" data-art-style="吉卜力水彩動畫">🌿 吉卜力水彩</button>
+        <button type="button" class="art-style-chip" data-art-style="賽博朋克霓虹風">🌃 賽博朋克</button>
+        <button type="button" class="art-style-chip" data-art-style="熱血黑白日漫網點">⚡ 熱血黑白日漫</button>
+        <button type="button" class="art-style-chip" data-art-style="復古港漫厚塗">🔥 復古港漫</button>
+        <button type="button" class="art-style-chip" data-art-style="美式動感彩色漫畫">💥 美式漫畫</button>
+        <button type="button" class="art-style-chip" data-art-style="中國水墨國風">🖌️ 水墨國風</button>
       </div>
     </div>
     <div id="comicBookStage" class="comic-book-stage">
@@ -297,6 +312,10 @@
     <h2>🎭 自定義顧問角色</h2>
     <div class="muted" style="font-size:12px;margin-bottom:8px">描述角色的外貌、性格、穿着等特點；留空直接按「AI 隨機決定」，由 AI 幫你抽一個。</div>
     <textarea id="characterDesc" rows="4" maxlength="120" style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid var(--line);background:#0b0f16;color:inherit" placeholder="例如：戴眼鏡的短髮學姐，穿米色風衣，說話溫柔"></textarea>
+    <div style="margin-top:8px">
+      <div class="muted" style="font-size:12px;margin-bottom:4px">🎨 自定義畫風（留空預設新海誠）：</div>
+      <input id="charArtStyleInput" type="text" class="art-style-input" maxlength="60" placeholder="例如：吉卜力水彩、賽博朋克、復古港漫（留空預設新海誠）">
+    </div>
     <div id="characterStatus" class="muted" style="font-size:12px;min-height:18px;margin-top:6px"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px">
       <button type="button" id="characterCancelBtn" class="btn ghost small">取消</button>
@@ -420,8 +439,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261217g"></script>
-<script src="/static/app.js?v=20261217g"></script>
-<script src="/static/curriculum.js?v=20261217g"></script>
+<script src="/static/ai-agent.js?v=20261218a"></script>
+<script src="/static/app.js?v=20261218a"></script>
+<script src="/static/curriculum.js?v=20261218a"></script>
 </body>
 </html>

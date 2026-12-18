@@ -280,7 +280,12 @@ const lessonBook = {
   latestId: null,
   voiceHooked: false,
   fullscreen: false,
+  artStyle: "",
 };
+
+function curLessonArtStyle() {
+  return typeof window.getSimArtStyle === "function" ? window.getSimArtStyle() : "";
+}
 
 function toggleLessonFullscreen(force) {
   const wrap = $("#lessonMangaWrap");
@@ -318,6 +323,7 @@ function ensureLessonPageImage(idx) {
       record_kind: "lesson",
       record_id: myLessonId,
       page_index: idx,
+      art_style: lessonBook.artStyle || curLessonArtStyle(),
     },
   })
     .then((res) => {
@@ -467,11 +473,13 @@ function paintAiLessonView(ai, levels, generating) {
     `<div class="lv-actions">` +
       `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 ${ai ? "重新生成漫畫教材" : "生成我的專屬漫畫教材"}</button>` +
       `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
+      `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
       `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
     `</div>`;
 
   const pages = Array.isArray(ai.pages) && ai.pages.length ? ai.pages : [];
   lessonBook.lessonId = ai.id;
+  lessonBook.artStyle = ai.art_style || "";
   lessonBook.pages = pages.map((p) => Object.assign({}, p));
   lessonBook.index = 0;
   lessonBook.loadingMap = {};
@@ -568,6 +576,7 @@ function paintAiLessonView(ai, levels, generating) {
 }
 
 function wireLessonActionButtons() {
+  if (typeof window.syncSimArtStyleUi === "function") window.syncSimArtStyleUi();
   const libBtn = $("#learnLibraryBtn");
   if (libBtn && typeof window.openAiLibraryModal === "function") {
     libBtn.addEventListener("click", () => window.openAiLibraryModal("lesson"));
@@ -581,7 +590,10 @@ function wireLessonActionButtons() {
       CURRICULUM.aiQuizRetry = false;
       lessonBook.isHistorical = false;
       try {
-        const res = await api("/api/me/ai-lesson/generate", {method: "POST"});
+        const res = await api("/api/me/ai-lesson/generate", {
+          method: "POST",
+          body: { art_style: curLessonArtStyle() },
+        });
         if (res && res.lesson) CURRICULUM.aiLesson = res.lesson;
         if (res && res.recommendations) CURRICULUM.aiRecs = res.recommendations;
       } catch (e) { toast(e.message); }
@@ -654,6 +666,7 @@ async function renderLesson() {
       `<div class="lv-actions">` +
         `<button type="button" class="btn ghost small" id="aiLessonGenBtn">🤖 生成我的專屬漫畫教材</button>` +
         `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
+        `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
         `<span class="muted">每次生成「📖 投資漫畫」後，教材、小測與推薦股會同步更新</span>` +
       `</div>`;
     const intro = levels.length
@@ -778,6 +791,7 @@ function renderQuizHintPptCard(slot, hint, lessonId, qid, qNum, triggerBtn) {
         record_kind: lessonId ? "quiz_hint" : "",
         record_id: lessonId || null,
         question_id: String(qid),
+        art_style: hint.art_style || curLessonArtStyle(),
       },
     })
       .then((res) => {
@@ -816,7 +830,7 @@ function wireMcHintButtons(questions, lessonId) {
         return;
       }
 
-      const cacheKey = `${lessonId || "static"}:${qid}`;
+      const cacheKey = `${lessonId || "static"}:${qid}:${curLessonArtStyle()}`;
       if (CURRICULUM.quizHints[cacheKey]) {
         btn.textContent = "✨ 收起提示";
         renderQuizHintPptCard(slot, CURRICULUM.quizHints[cacheKey], lessonId, qid, qNum, btn);
@@ -838,6 +852,7 @@ function wireMcHintButtons(questions, lessonId) {
             lesson_id: lessonId || null,
             stem: qObj.stem || "",
             choices: qObj.choices || [],
+            art_style: curLessonArtStyle(),
           },
         });
         if (!res || !res.hint) throw new Error("無法生成 AI 提示");

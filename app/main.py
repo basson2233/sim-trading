@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -618,15 +618,21 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         exclude_url: Optional[str] = ""
         character: Optional[str] = ""
         random_character: Optional[bool] = False
+        art_style: Optional[str] = ""
 
     class SceneGenIn(BaseModel):
         scene_prompt: str
         gender: Optional[str] = "female"
         exclude_url: Optional[str] = ""
         character: Optional[str] = ""
+        art_style: Optional[str] = ""
 
     class ComicStripIn(BaseModel):
         gender: Optional[str] = "female"
+        art_style: Optional[str] = ""
+
+    class LessonGenIn(BaseModel):
+        art_style: Optional[str] = ""
 
     @app.post("/api/ai/avatar/generate")
     def ai_avatar_generate(body: AvatarGenIn):
@@ -636,6 +642,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             exclude_url=body.exclude_url or "",
             character=(body.character or "")[:200],
             random_character=bool(body.random_character),
+            art_style=(body.art_style or "")[:80],
         )
 
     @app.post("/api/ai/scene/generate")
@@ -646,6 +653,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             gender=body.gender or "female",
             exclude_url=body.exclude_url or "",
             character=(body.character or "")[:200],
+            art_style=(body.art_style or "")[:80],
         )
 
     class ComicPageIn(BaseModel):
@@ -656,18 +664,22 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         record_id: Optional[int] = None
         page_index: Optional[int] = None
         question_id: Optional[str] = ""
+        art_style: Optional[str] = ""
 
     @app.post("/api/ai/comic-strip")
-    def ai_comic_strip(body: ComicStripIn, user=Depends(current_user)):
+    def ai_comic_strip(body: Optional[ComicStripIn] = Body(default=None), user=Depends(current_user)):
         """Generate an AI-decided multi-page (3-8 pages) FinTech educational comic book from real trades & chats."""
+        clean_style = ((body.art_style if body else "") or "")[:80]
+        gender = (body.gender if body else "") or "female"
         story = guard(build_user_story_context, engine, user["username"], 10)
-        comic = generate_educational_comic_strip(story, gender="female")
+        comic = generate_educational_comic_strip(story, gender=gender, art_style=clean_style)
         if isinstance(comic, dict) and comic.get("ok"):
             comic_id = save_comic_record(engine.db, user["username"], comic)
             comic["comic_id"] = comic_id
             schedule_lesson_generation(
                 engine.db, user["username"], comic, story,
                 on_done=lambda: schedule_gcs_sync(db_path),
+                art_style=clean_style,
             )
             schedule_gcs_sync(db_path)
             comic["lesson_generating"] = True
@@ -683,6 +695,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         lesson_id: Optional[int] = None
         stem: Optional[str] = ""
         choices: Optional[list[dict]] = None
+        art_style: Optional[str] = ""
 
     class QuickBuyIn(BaseModel):
         symbol: str
@@ -699,10 +712,11 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
         }
 
     @app.post("/api/me/ai-lesson/generate")
-    def regenerate_ai_lesson(user=Depends(current_user)):
+    def regenerate_ai_lesson(body: Optional[LessonGenIn] = Body(default=None), user=Depends(current_user)):
         """Generate a lesson + quiz + 3 stock recommendations right now from the latest story context."""
+        clean_style = ((body.art_style if body else "") or "")[:80]
         story = guard(build_user_story_context, engine, user["username"], 10)
-        lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story)
+        lesson = generate_lesson_from_comic(engine.db, user["username"], {}, story, art_style=clean_style)
         schedule_gcs_sync(db_path)
         return {
             "lesson": lesson,
@@ -738,6 +752,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
                 lesson_id=body.lesson_id,
                 stem=body.stem or "",
                 choices=body.choices,
+                art_style=(body.art_style or "")[:80],
             )
         except ValueError as e:
             raise HTTPException(400, str(e))
@@ -819,6 +834,7 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
             body.visual_prompt,
             page_num=int(body.page_num or 1),
             scene_mode=body.scene_mode or "classroom",
+            art_style=(body.art_style or "")[:80],
         )
         img_url = str(res.get("image_url") or "")
         persist_avatar_token(engine.db, img_url)
@@ -960,7 +976,9 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     @app.post("/api/me/orders/{order_id}/cancel")
     def cancel(order_id: int, user=Depends(current_user)):
-        return guard(engine.cancel_order, user["username"], order_id)
+        res = guard(engine.cancel_order, user["username"], order_id)
+        schedule_gcs_sync(db_path)
+        return res
 
     @app.patch("/api/me/orders/{order_id}/reason")
     def patch_order_reason(order_id: int, body: ReasonIn, user=Depends(current_user)):
