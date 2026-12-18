@@ -273,16 +273,13 @@
       `<img class="avatar-frame active" data-frame="idle" src="${src}" alt="AI 漫畫客戶經理">` +
       `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
       `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">` +
-      `<div class="comic-bubble hidden" data-comic-bubble title="按住可拖動氣泡位置"></div>` +
       `<div class="comic-tablet-card hidden" data-comic-card></div>`;
-    const bubble = stageEl.querySelector('[data-comic-bubble]');
-    makeBubbleDraggable(bubble, stageEl);
     return {
       stageEl,
       idle: stageEl.querySelector('[data-frame="idle"]'),
       talk1: stageEl.querySelector('[data-frame="talk1"]'),
       talk2: stageEl.querySelector('[data-frame="talk2"]'),
-      bubble,
+      bubble: null,
       card: stageEl.querySelector('[data-comic-card]'),
     };
   }
@@ -371,19 +368,8 @@
       }
     }
 
-    function setComicBubble(text, isWarning) {
-      const clean = cleanBubbleText(text);
-      const shortTxt = clean.length > 26 ? clean.slice(0, 25) + "…" : clean;
-      stages.forEach((s) => {
-        if (!s || !s.bubble) return;
-        if (!shortTxt) {
-          s.bubble.classList.add("hidden");
-          return;
-        }
-        s.bubble.textContent = shortTxt;
-        s.bubble.classList.toggle("warn", !!isWarning);
-        s.bubble.classList.remove("hidden");
-      });
+    function setComicBubble() {
+      /* Overlay speech bubble removed on live AI advisor portraits; replies are shown in chat box / subtitle bar. */
     }
 
     function setTabletCard(card) {
