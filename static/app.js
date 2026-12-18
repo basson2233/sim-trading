@@ -10,7 +10,7 @@ const pct = (n) => n == null ? "-" : `${sign(n)}${fmt(n, 2)}%`;
 const tHK = (iso) => iso ? iso.replace("T", " ").slice(0, 19).replace(/\+08:00$/, "") : "-";
 const SIDE = {BUY: "買入", SELL: "賣出"}, TYPE = {MARKET: "市價", LIMIT: "限價"};
 const STATUS = {FILLED: "已成交", PENDING: "等待成交", CANCELLED: "已取消"};
-const SESSION_LABEL = {PRE: "盤前", RTH: "日盤", AFTER: "盤後", CLOSED: "休市"};
+const SESSION_LABEL = {PRE: "盤前", RTH: "日盤", AFTER: "盤後", OVERNIGHT: "夜盤", CLOSED: "休市"};
 const QUICK = ["AAPL", "TSLA", "NVDA", "MSFT", "GOOGL", "AMZN", "META", "JPM", "SPY"];
 const RANGES = [["1D", "1日"], ["5D", "5日"], ["1M", "1個月"], ["6M", "6個月"], ["1Y", "1年"], ["5Y", "5年"]];
 
@@ -112,11 +112,14 @@ function applySessionUi() {
     badge.className = "badge session" + (sess ? " " + sess : "");
   }
   const warn = $("#sessionWarn");
-  if (warn) warn.classList.toggle("hidden", !(sess === "PRE" || sess === "AFTER"));
+  if (warn) warn.classList.toggle("hidden", !(sess === "PRE" || sess === "AFTER" || sess === "OVERNIGHT"));
   const note = $("#extHoursNote");
-  if (note) note.classList.toggle("hidden", !(sess === "PRE" || sess === "AFTER" || sess === "CLOSED"));
+  if (note) note.classList.toggle("hidden", !(sess === "PRE" || sess === "AFTER" || sess === "OVERNIGHT" || sess === "CLOSED"));
   const overnight = $("#overnightNote");
-  if (overnight) overnight.classList.toggle("hidden", false); // always muted note per docs
+  if (overnight) {
+    overnight.classList.toggle("hidden", false);
+    overnight.textContent = "支援盤前／盤後／夜盤（限價）";
+  }
 
   const mktBtn = $("#typeSeg button[data-v=MARKET]");
   const limBtn = $("#typeSeg button[data-v=LIMIT]");

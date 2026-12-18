@@ -19,6 +19,7 @@ import requests
 
 from .market_session import (
     SESSION_AFTER,
+    SESSION_OVERNIGHT,
     SESSION_PRE,
     SESSION_RTH,
     is_extended,
@@ -105,6 +106,13 @@ def _pick_yahoo_price(meta: dict, session: str):
         post = meta.get("postMarketPrice")
         if post is not None:
             return float(post), "extended", float(meta.get("postMarketTime") or regular_time or time.time())
+        if regular is None:
+            return None, None, None
+        return float(regular), "regular_fallback", float(regular_time or time.time())
+    if session == SESSION_OVERNIGHT:
+        post = meta.get("postMarketPrice")
+        if post is not None:
+            return float(post), "overnight_ref", float(meta.get("postMarketTime") or regular_time or time.time())
         if regular is None:
             return None, None, None
         return float(regular), "regular_fallback", float(regular_time or time.time())

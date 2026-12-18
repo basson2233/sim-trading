@@ -1,15 +1,11 @@
 """US equity market session clock (America/New_York).
 
 Sessions (half-open intervals in Eastern Time):
-  PRE    04:00–09:30
-  RTH    09:30–16:00  (regular trading hours)
-  AFTER  16:00–20:00
-  CLOSED otherwise, including weekends
-
-Overnight / 24h futures-style trading is NOT supported.
-US holidays are treated as CLOSED only when they fall on weekdays outside
-the hours above; a full holiday calendar is intentionally omitted for now
-(weekends are enforced).
+  PRE       04:00–09:30  (Mon–Fri)
+  RTH       09:30–16:00  (Mon–Fri regular trading hours)
+  AFTER     16:00–20:00  (Mon–Fri)
+  OVERNIGHT 20:00–04:00  (Sun 20:00 through Fri 04:00)
+  CLOSED    Fri 20:00 – Sun 20:00 (weekend)
 """
 from __future__ import annotations
 
@@ -24,8 +20,9 @@ ET = ZoneInfo("America/New_York")
 SESSION_PRE = "PRE"
 SESSION_RTH = "RTH"
 SESSION_AFTER = "AFTER"
+SESSION_OVERNIGHT = "OVERNIGHT"
 SESSION_CLOSED = "CLOSED"
-SESSIONS = (SESSION_PRE, SESSION_RTH, SESSION_AFTER, SESSION_CLOSED)
+SESSIONS = (SESSION_PRE, SESSION_RTH, SESSION_AFTER, SESSION_OVERNIGHT, SESSION_CLOSED)
 
 # Half-open [start, end)
 _PRE_START = time(4, 0)
@@ -64,7 +61,7 @@ def now_et(when: Optional[datetime] = None) -> datetime:
 def session_at(when: Optional[datetime] = None) -> str:
     """Classify US equity session for a given moment (default: now).
 
-    If ``SIM_FORCE_SESSION`` is set to PRE|RTH|AFTER|CLOSED and ``when`` is
+    If ``SIM_FORCE_SESSION`` is set to PRE|RTH|AFTER|OVERNIGHT|CLOSED and ``when`` is
     omitted, return that value (used by unit tests so MARKET orders are stable).
     """
     if when is None:
@@ -72,28 +69,34 @@ def session_at(when: Optional[datetime] = None) -> str:
         if forced in SESSIONS:
             return forced
     dt = now_et(when)
-    if dt.weekday() >= 5:  # Saturday=5, Sunday=6
-        return SESSION_CLOSED
-    # Compare as naive local time-of-day in ET
+    wd = dt.weekday()  # Mon=0 .. Fri=4, Sat=5, Sun=6
     tod = time(dt.hour, dt.minute, dt.second, dt.microsecond)
-    if _PRE_START <= tod < _RTH_START:
+    if wd == 5:  # Saturday
+        return SESSION_CLOSED
+    if wd == 6:  # Sunday: overnight opens at 20:00 ET
+        return SESSION_OVERNIGHT if tod >= _AFTER_END else SESSION_CLOSED
+    # Mon-Fri
+    if tod < _PRE_START:
+        return SESSION_OVERNIGHT
+    if tod < _RTH_START:
         return SESSION_PRE
-    if _RTH_START <= tod < _AFTER_START:
+    if tod < _AFTER_START:
         return SESSION_RTH
-    if _AFTER_START <= tod < _AFTER_END:
+    if tod < _AFTER_END:
         return SESSION_AFTER
-    return SESSION_CLOSED
+    # After 20:00 on Friday -> weekend CLOSED; Mon-Thu -> OVERNIGHT
+    return SESSION_CLOSED if wd == 4 else SESSION_OVERNIGHT
 
 
 def is_extended(session: Optional[str] = None, when: Optional[datetime] = None) -> bool:
     s = session or session_at(when)
-    return s in (SESSION_PRE, SESSION_AFTER)
+    return s in (SESSION_PRE, SESSION_AFTER, SESSION_OVERNIGHT)
 
 
 def is_open_for_matching(session: Optional[str] = None, when: Optional[datetime] = None) -> bool:
-    """True when resting limits may be matched (PRE / RTH / AFTER)."""
+    """True when resting limits may be matched (PRE / RTH / AFTER / OVERNIGHT)."""
     s = session or session_at(when)
-    return s in (SESSION_PRE, SESSION_RTH, SESSION_AFTER)
+    return s in (SESSION_PRE, SESSION_RTH, SESSION_AFTER, SESSION_OVERNIGHT)
 
 
 def market_session_info(when: Optional[datetime] = None) -> MarketSessionInfo:
@@ -103,7 +106,7 @@ def market_session_info(when: Optional[datetime] = None) -> MarketSessionInfo:
         exchange_tz="America/New_York",
         server_time_et=dt.isoformat(timespec="seconds"),
         extended_hours_supported=True,
-        overnight_supported=False,
+        overnight_supported=True,
     )
 
 

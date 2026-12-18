@@ -827,6 +827,8 @@ def _execute_tool(
     username: str | None,
 ) -> tuple[dict, bool]:
     if name == "place_us_order" and engine and username:
+        from .market_session import allow_market_orders, is_open_for_matching
+
         raw_sym = str(args.get("symbol") or "").strip().upper()
         side = str(args.get("side") or "BUY").upper()
         qty = max(1, int(args.get("qty") or 1))
@@ -835,6 +837,11 @@ def _execute_tool(
         reason = str(args.get("reason") or "AI 客戶經理代下單")
         try:
             sym = normalize(raw_sym)
+            live_sess = engine.session_fn()
+            if order_type == "MARKET" and not allow_market_orders(live_sess) and is_open_for_matching(live_sess):
+                q = engine._quote(sym)
+                order_type = "LIMIT"
+                limit_price = round(float(q.price) * (1.005 if side == "BUY" else 0.995), 2)
             res = engine.place_order(
                 username, sym, side, order_type, qty,
                 float(limit_price) if limit_price is not None else None,

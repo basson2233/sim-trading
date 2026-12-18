@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261218c">
+<link rel="stylesheet" href="/static/style.css?v=20261218d">
 </head>
 <body>
 <header class="topbar">
@@ -18,7 +18,7 @@
   </nav>
   <div class="right">
     <span id="sessionBadge" class="badge session">時段：…</span>
-    <span id="overnightNote" class="muted overnight-note">夜盤暫未支援</span>
+    <span id="overnightNote" class="muted overnight-note">支援盤前／盤後／夜盤（限價）</span>
     <span id="sourceBadge" class="badge">報價來源：…</span>
     <span class="user">用戶：<b id="userName">-</b> <span id="userEmail" class="muted"></span></span>
     <span class="user-id muted" id="userIdLabel"></span>
@@ -40,7 +40,7 @@
     <div class="index-card"><div><div class="idx-title">納斯達克 (NASDAQ)</div><div class="idx-sub">^IXIC · 載入中</div></div><div class="idx-nums"><span class="idx-px">—</span><span class="idx-chg muted">—</span></div></div>
   </div>
   <div class="cards" id="summaryCards"></div>
-  <div id="sessionWarn" class="session-warn hidden" role="status">非常規交易時段，價格同成交可能較差</div>
+  <div id="sessionWarn" class="session-warn hidden" role="status">盤前／盤後／夜盤（延長時段）限價撮合中，請以限價單落盤並留意流動性差異</div>
 
   <div class="grid2">
     <div class="panel">
@@ -440,8 +440,8 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="/static/ai-agent.js?v=20261218c"></script>
-<script src="/static/app.js?v=20261218c"></script>
-<script src="/static/curriculum.js?v=20261218c"></script>
+<script src="/static/ai-agent.js?v=20261218d"></script>
+<script src="/static/app.js?v=20261218d"></script>
+<script src="/static/curriculum.js?v=20261218d"></script>
 </body>
 </html>

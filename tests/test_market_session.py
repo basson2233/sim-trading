@@ -8,6 +8,7 @@ from app.engine import Engine, TradingError
 from app.market_session import (
     SESSION_AFTER,
     SESSION_CLOSED,
+    SESSION_OVERNIGHT,
     SESSION_PRE,
     SESSION_RTH,
     allow_market_orders,
@@ -28,18 +29,20 @@ def _et(y, m, d, hh, mm, ss=0):
 @pytest.mark.parametrize(
     "dt,expect",
     [
-        (_et(2026, 11, 2, 3, 59), SESSION_CLOSED),
+        (_et(2026, 11, 2, 3, 59), SESSION_OVERNIGHT),
         (_et(2026, 11, 2, 4, 0), SESSION_PRE),
         (_et(2026, 11, 2, 9, 29), SESSION_PRE),
         (_et(2026, 11, 2, 9, 30), SESSION_RTH),
         (_et(2026, 11, 2, 15, 59), SESSION_RTH),
         (_et(2026, 11, 2, 16, 0), SESSION_AFTER),
         (_et(2026, 11, 2, 19, 59), SESSION_AFTER),
-        (_et(2026, 11, 2, 20, 0), SESSION_CLOSED),
-        (_et(2026, 11, 2, 23, 0), SESSION_CLOSED),
-        # weekend
-        (_et(2026, 11, 7, 12, 0), SESSION_CLOSED),  # Saturday
-        (_et(2026, 11, 8, 10, 0), SESSION_CLOSED),  # Sunday
+        (_et(2026, 11, 2, 20, 0), SESSION_OVERNIGHT),
+        (_et(2026, 11, 2, 23, 0), SESSION_OVERNIGHT),
+        # Friday after 20:00 -> weekend CLOSED; Sunday 20:00 -> OVERNIGHT opens
+        (_et(2026, 11, 6, 20, 0), SESSION_CLOSED),   # Friday night
+        (_et(2026, 11, 7, 12, 0), SESSION_CLOSED),   # Saturday
+        (_et(2026, 11, 8, 10, 0), SESSION_CLOSED),   # Sunday morning
+        (_et(2026, 11, 8, 20, 0), SESSION_OVERNIGHT), # Sunday 20:00 opens overnight
     ],
 )
 def test_session_boundaries(dt, expect):
@@ -50,6 +53,7 @@ def test_allow_market_orders_rules():
     assert allow_market_orders(SESSION_RTH) is True
     assert allow_market_orders(SESSION_PRE) is False
     assert allow_market_orders(SESSION_AFTER) is False
+    assert allow_market_orders(SESSION_OVERNIGHT) is False
     assert allow_market_orders(SESSION_CLOSED) is False
     assert allow_market_orders(SESSION_RTH, force_extended=True) is False
 
@@ -58,6 +62,7 @@ def test_is_open_for_matching():
     assert is_open_for_matching(SESSION_PRE)
     assert is_open_for_matching(SESSION_RTH)
     assert is_open_for_matching(SESSION_AFTER)
+    assert is_open_for_matching(SESSION_OVERNIGHT)
     assert not is_open_for_matching(SESSION_CLOSED)
 
 
@@ -67,7 +72,7 @@ def test_market_session_info_shape():
     assert d["session"] == SESSION_RTH
     assert d["exchange_tz"] == "America/New_York"
     assert d["extended_hours_supported"] is True
-    assert d["overnight_supported"] is False
+    assert d["overnight_supported"] is True
     assert "2026-11-02" in d["server_time_et"]
 
 
@@ -84,6 +89,8 @@ def test_pick_yahoo_price_extended_and_fallback():
     assert (p, src) == (101.5, "extended")
     p, src, _ = _pick_yahoo_price(meta, SESSION_AFTER)
     assert (p, src) == (99.2, "extended")
+    p, src, _ = _pick_yahoo_price(meta, SESSION_OVERNIGHT)
+    assert (p, src) == (99.2, "overnight_ref")
     p, src, _ = _pick_yahoo_price(meta, SESSION_RTH)
     assert (p, src) == (100.0, "regular")
 
@@ -157,6 +164,20 @@ def test_session_api(feed):
     r = c.get("/api/market/session")
     assert r.status_code == 200
     body = r.json()
-    assert body["session"] in (SESSION_PRE, SESSION_RTH, SESSION_AFTER, SESSION_CLOSED)
-    assert body["overnight_supported"] is False
+    assert body["session"] in (SESSION_PRE, SESSION_RTH, SESSION_AFTER, SESSION_OVERNIGHT, SESSION_CLOSED)
+    assert body["overnight_supported"] is True
     assert body["extended_hours_supported"] is True
+
+
+def test_overnight_limit_fills_and_market_rejected(feed):
+    eng = Engine(":memory:", feed, session_fn=lambda: SESSION_OVERNIGHT)
+    feed.session = SESSION_OVERNIGHT
+    feed.price_source = "overnight_ref"
+    feed.prices["AAPL"] = 200.0
+    eng.create_user("alice", "h")
+    with pytest.raises(TradingError, match="限價"):
+        eng.place_order("alice", "AAPL", "BUY", "MARKET", 1)
+    o = eng.place_order("alice", "AAPL", "BUY", "LIMIT", 3, 205.0)
+    assert o["status"] == "FILLED"
+    assert o["session"] == SESSION_OVERNIGHT
+    assert eng.trades("alice")[0]["session"] == SESSION_OVERNIGHT

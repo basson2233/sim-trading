@@ -567,7 +567,7 @@ class Engine:
         force_extended = False
         if session is not None and str(session).strip() != "":
             sess_req = str(session).strip().upper()
-            if sess_req in ("EXTENDED", "EXT", "PRE", "AFTER"):
+            if sess_req in ("EXTENDED", "EXT", "PRE", "AFTER", "OVERNIGHT"):
                 force_extended = True
             elif sess_req not in ("RTH", "REGULAR", "AUTO", "CLOSED"):
                 raise TradingError("session 必須係 extended / RTH，或留空用當前市況")
@@ -582,7 +582,7 @@ class Engine:
                     raise TradingError(
                         "而家係收市時段（CLOSED），市價單唔接受；可用限價單排隊等下一段開市")
                 raise TradingError(
-                    f"盤前／盤後（或延長時段）只接受限價單（LIMIT），唔接受市價單"
+                    f"盤前／盤後／夜盤（延長時段）只接受限價單（LIMIT），請改用限價單落盤"
                     f"（而家時段：{live_session}）")
         try:
             symbol = normalize(symbol)
