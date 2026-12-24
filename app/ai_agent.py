@@ -1870,8 +1870,23 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
     has_half_intent = any(k in lower for k in ("一半", "半倉", "半仓", "50%", "half"))
 
     if has_sell_intent and has_all_intent and not mentioned_symbols:
-        sellable = [p for p in positions_before if float(p.get("available_qty") or 0) > 0]
+        fresh_pf = engine.portfolio(username)
+        fresh_positions = fresh_pf.get("positions") or []
+        held_positions = [p for p in fresh_positions if float(p.get("qty") or 0) > 0]
+        sellable = [p for p in held_positions if float(p.get("available_qty") or 0) > 0]
         if not sellable:
+            if held_positions:
+                locked_desc = "、".join(
+                    f"{p['symbol']}（持有 {int(float(p['qty']))} 股，凍結 {int(float(p.get('reserved_qty') or 0))} 股）"
+                    for p in held_positions
+                )
+                return {
+                    "reply": f"您目前持有 {locked_desc}，但股數暫時被未成交委託單凍結，請先取消掛單後再清倉。",
+                    "action": "warning",
+                    "is_risk_warning": True,
+                    "portfolio_updated": False,
+                    "ai_mode": "local-fallback",
+                }
             return {
                 "reply": "您目前沒有可賣出的美股持倉（全部資金已在美元現金帳戶中）。",
                 "action": "speaking",
