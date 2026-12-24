@@ -1194,3 +1194,54 @@ def test_find_mentioned_symbols_handles_chinese_boundaries_and_unlisted_tickers(
     assert _find_mentioned_symbols("我想了解AI行业怎么配置ETF") == []
 
 
+def test_openai_loop_handles_multi_round_orders_and_never_falls_back_after_tools(feed, monkeypatch):
+    """Ensure multi-step allocations (>4 tool rounds) finish cleanly and summarize executed orders
+    instead of silently dropping tools_used and returning a generic fallback reply."""
+    import json as _json
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    step = {"n": 0}
+
+    class FakeResp:
+        def __init__(self, msg):
+            self.status_code = 200
+            self._msg = msg
+
+        def json(self):
+            return {"choices": [{"message": self._msg}]}
+
+    def fake_post(url, **kw):
+        step["n"] += 1
+        # Simulate 5 consecutive tool-call rounds (exceeded the old 4-round cap!)
+        syms = ["SPY", "JPM", "AAPL", "MSFT", "NVDA"]
+        if step["n"] <= 5:
+            sym = syms[step["n"] - 1]
+            return FakeResp({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": f"ord_{step['n']}",
+                    "type": "function",
+                    "function": {"name": "place_us_order", "arguments": _json.dumps({"symbol": sym, "side": "BUY", "qty": 1})},
+                }],
+            })
+        return FakeResp({
+            "role": "assistant",
+            "content": "已经按你的要求配好 SPY、JPM、AAPL、MSFT 和 NVDA 各 1 股！\n[SUGGESTIONS: 查看当前持仓 | 评估组合风险 | 看大盘走势]",
+        })
+
+    monkeypatch.setattr("requests.post", fake_post)
+    c = _authed_client(feed)
+    res = c.post("/api/ai/chat", json={"message": "剩下的90%你帮我分配"}).json()
+    assert res["ai_mode"].startswith("deepseek:")
+    assert res["portfolio_updated"] is True
+    assert "SPY" in res["reply"] and "NVDA" in res["reply"]
+    assert "没完全听懂" not in res["reply"]
+    assert len(res["tools_used"]) == 5
+    # Verify orders were actually filled once each (not double-executed by fallback)
+    positions = {p["symbol"]: p["qty"] for p in c.get("/api/me/portfolio").json()["positions"]}
+    assert positions == {"SPY": 1, "JPM": 1, "AAPL": 1, "MSFT": 1, "NVDA": 1}
+
+
+

@@ -1038,22 +1038,25 @@ def _run_openai_compat_loop(
     ]
     tools_used: list[str] = []
     try:
-        for _ in range(4):
+        for _ in range(8):
             payload: dict[str, Any] = {
                 "model": cfg["model"],
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
                 "temperature": 0.4,
-                "max_tokens": 500,
+                "max_tokens": 900,
             }
-            resp = requests.post(url, headers=headers, json=payload, timeout=25)
+            resp = requests.post(url, headers=headers, json=payload, timeout=30)
+            if resp.status_code in (429, 500, 502, 503, 504):
+                time.sleep(0.6)
+                resp = requests.post(url, headers=headers, json=payload, timeout=30)
             if resp.status_code != 200:
                 log.warning("DeepSeek/OpenAI HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
-                return None, tools_used
+                break
             choices = resp.json().get("choices") or []
             if not choices:
-                return None, tools_used
+                break
             msg = choices[0].get("message") or {}
             messages.append(msg)
 
@@ -1078,6 +1081,34 @@ def _run_openai_compat_loop(
                     "tool_call_id": call.get("id") or f"call_{len(tools_used)}",
                     "content": json.dumps(out, ensure_ascii=False),
                 })
+
+        # If rounds ended right after tool execution, force one final summary call with no more tools
+        if tools_used:
+            final_messages = list(messages) + [
+                {
+                    "role": "user",
+                    "content": "请根据上面所有工具执行结果，直接用自然简洁的普通话向用户汇报完成情况与当前持仓/资金，不要再调用工具。",
+                }
+            ]
+            final_resp = requests.post(
+                url,
+                headers=headers,
+                json={
+                    "model": cfg["model"],
+                    "messages": final_messages,
+                    "tools": tools,
+                    "tool_choice": "none",
+                    "temperature": 0.4,
+                    "max_tokens": 900,
+                },
+                timeout=25,
+            )
+            if final_resp.status_code == 200:
+                fchoices = final_resp.json().get("choices") or []
+                if fchoices:
+                    freply = _strip_think((fchoices[0].get("message") or {}).get("content") or "")
+                    if freply:
+                        return freply, tools_used
     except Exception as exc:
         log.warning("DeepSeek/OpenAI loop error: %s", exc)
         return None, tools_used
@@ -1103,13 +1134,13 @@ def _run_ollama_loop(
     tools_used: list[str] = []
 
     try:
-        for _ in range(4):
+        for _ in range(8):
             payload = {
                 "model": ollama_cfg["model"],
                 "messages": messages,
                 "tools": tools,
                 "stream": False,
-                "options": {"temperature": 0.35, "num_predict": 260},
+                "options": {"temperature": 0.35, "num_predict": 400},
             }
             if "qwen3" in ollama_cfg["model"].lower() or "deepseek-r1" in ollama_cfg["model"].lower():
                 payload["think"] = False
@@ -1170,14 +1201,14 @@ def _run_gemini_http_loop(
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
     try:
-        for _ in range(4):
+        for _ in range(8):
             payload: dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": contents,
                 "tools": tools,
                 "generationConfig": gen_cfg,
             }
-            req_kw: dict[str, Any] = {"json": payload, "timeout": 25}
+            req_kw: dict[str, Any] = {"json": payload, "timeout": 30}
             if headers:
                 req_kw["headers"] = headers
             resp = requests.post(url, **req_kw)
@@ -1186,11 +1217,11 @@ def _run_gemini_http_loop(
                 resp = requests.post(url, **req_kw)
             if resp.status_code != 200:
                 log.warning("Gemini/Vertex HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
-                return None, tools_used
+                break
             candidates = resp.json().get("candidates") or []
             if not candidates:
                 log.warning("Gemini/Vertex empty candidates: %s", (resp.text or "")[:300])
-                return None, tools_used
+                break
             parts = (candidates[0].get("content") or {}).get("parts") or []
             contents.append({"role": "model", "parts": parts})
 
@@ -1211,6 +1242,32 @@ def _run_gemini_http_loop(
                     "functionResponse": {"name": fn_name, "response": {"output": out}}
                 })
             contents.append({"role": "user", "parts": fn_response_parts})
+
+        if tools_used:
+            final_contents = list(contents) + [{
+                "role": "user",
+                "parts": [{"text": "请根据上面所有工具执行结果，直接用自然简洁的普通话向用户汇报完成情况与最新持仓/资金，不要再调用工具。"}],
+            }]
+            req_kw = {
+                "json": {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": final_contents,
+                    "tools": tools,
+                    "toolConfig": {"functionCallingConfig": {"mode": "NONE"}},
+                    "generationConfig": gen_cfg,
+                },
+                "timeout": 25,
+            }
+            if headers:
+                req_kw["headers"] = headers
+            final_resp = requests.post(url, **req_kw)
+            if final_resp.status_code == 200:
+                fcands = final_resp.json().get("candidates") or []
+                if fcands:
+                    fparts = (fcands[0].get("content") or {}).get("parts") or []
+                    ftext = "".join(p.get("text", "") for p in fparts if not p.get("thought")).strip()
+                    if ftext:
+                        return ftext, tools_used
     except Exception:
         return None, tools_used
     return None, tools_used
@@ -1583,12 +1640,31 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         portfolio_updated = False
         avatar_box: dict[str, str] = {}
         brief_box: dict[str, Any] = {}
+        ds_order_summaries: list[str] = []
+        ds_order_errors: list[str] = []
 
         def _ds_exec(fn_name: str, fn_args: dict) -> dict:
             nonlocal portfolio_updated
             out, updated = _execute_tool(fn_name, fn_args, engine, feed, username)
             if updated:
                 portfolio_updated = True
+            if fn_name == "place_us_order" and isinstance(out, dict):
+                if out.get("ok") and isinstance(out.get("order"), dict):
+                    od = out["order"]
+                    side_zh = "买入" if od.get("side") == "BUY" else "卖出"
+                    px = od.get("fill_price") or od.get("limit_price") or 0.0
+                    ds_order_summaries.append(f"{side_zh} {int(od.get('qty') or 0)} 股 {od.get('symbol', '')}（${float(px):.2f}，{od.get('status', '')}）")
+                elif out.get("error"):
+                    ds_order_errors.append(f"{fn_args.get('symbol', '')}: {out['error']}")
+            elif fn_name == "sell_all_positions" and isinstance(out, dict):
+                if out.get("sold"):
+                    for s in out["sold"]:
+                        ds_order_summaries.append(f"卖出 {int(s.get('qty') or 0)} 股 {s.get('symbol', '')}")
+                if out.get("errors"):
+                    ds_order_errors.extend(str(e) for e in out["errors"])
+            elif fn_name == "cancel_pending_orders" and isinstance(out, dict) and out.get("cancelled"):
+                for c in out["cancelled"]:
+                    ds_order_summaries.append(f"取消挂单 #{c.get('id')} {c.get('symbol', '')}")
             if fn_name == "change_advisor_avatar" and isinstance(out, dict) and out.get("avatar_url"):
                 avatar_box["avatar_url"] = out["avatar_url"]
                 avatar_box["avatar_label"] = out.get("style_label", "")
@@ -1628,8 +1704,24 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
             tool_executor=_ds_exec,
             cfg=deepseek_cfg,
         )
-        if reply_raw:
-            reply, parsed_beats, suggestions = _extract_beats(reply_raw)
+        if reply_raw or tools_used or portfolio_updated or ds_order_summaries or ds_order_errors:
+            if reply_raw:
+                reply, parsed_beats, suggestions = _extract_beats(reply_raw)
+            else:
+                parts: list[str] = []
+                if ds_order_summaries:
+                    parts.append("已经帮你执行：" + "、".join(ds_order_summaries[:8]) + "。")
+                if ds_order_errors:
+                    parts.append("以下未能执行：" + "；".join(ds_order_errors[:4]) + "。")
+                if not parts:
+                    parts.append("已帮你查询并处理完毕。")
+                pf_tmp = engine.portfolio(username)
+                eq = (pf_tmp.get("total") or {}).get("equity")
+                if eq is not None:
+                    parts.append(f"目前总资产 ${float(eq):,.2f}。")
+                reply = "".join(parts)
+                parsed_beats = []
+                suggestions = ["查看当前持仓", "看大盘走势", "帮我检查风险"]
             beats_out = [
                 {"index": i + 1, "text": b["text"], "scene_prompt": b.get("scene_prompt", "")}
                 for i, b in enumerate(parsed_beats)
