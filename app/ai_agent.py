@@ -1879,13 +1879,21 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "portfolio_updated": False,
                 "ai_mode": "local-fallback",
             }
+        live_sess = engine.session_fn() if hasattr(engine, "session_fn") else "RTH"
+        is_ext = live_sess in ("PRE", "AFTER", "OVERNIGHT")
         for pos in sellable:
+            sym = pos["symbol"]
             qty = int(float(pos["available_qty"]))
             try:
-                res = engine.place_order(username, pos["symbol"], "SELL", "MARKET", qty, reason="AI 語音指令：賣出全部股票")
+                if is_ext:
+                    q = engine._quote(sym)
+                    lim_px = round(float(q.price), 2)
+                    res = engine.place_order(username, sym, "SELL", "LIMIT", qty, lim_px, reason=f"AI 語音指令：賣出全部股票（{live_sess} 限價）")
+                else:
+                    res = engine.place_order(username, sym, "SELL", "MARKET", qty, reason="AI 語音指令：賣出全部股票")
                 executed_orders.append(res)
             except (TradingError, SymbolError) as exc:
-                errors.append(str(exc))
+                errors.append(f"{sym}：{exc}")
 
     if not executed_orders:
         order_matches = list(re.finditer(r"(\d+)\s*股?\s*([A-Za-z]{1,5}(?:-[A-Za-z])?)\b", text))
@@ -1961,7 +1969,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
 
     if errors:
         return {
-            "reply": f"指令未能執行：{errors[0]}",
+            "reply": "以下股票未能執行賣出／下單：" + "；".join(errors[:5]),
             "action": "warning",
             "is_risk_warning": True,
             "portfolio_updated": False,
