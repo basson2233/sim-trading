@@ -2001,7 +2001,7 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         }
 
     return {
-        "reply": f"收到！您目前總資產 ${portfolio['total']['equity']:,.2f}。您可以直接說「買入 10 股蘋果」、「賣出全部股票」或「查英偉達股價」。",
+        "reply": "我刚刚好像没完全听懂你的意思，或者 AI 服务正忙。你可以再说得具体一点，比如要查哪只股票、买多少股？",
         "action": "speaking",
         "is_risk_warning": risk_warn,
         "portfolio_updated": False,
