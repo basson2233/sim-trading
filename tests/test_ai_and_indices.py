@@ -327,7 +327,7 @@ def test_ai_lesson_generated_after_comic_and_replaces_previous(feed):
     c = _authed_client(feed)
     assert c.get("/api/me/ai-lesson").json()["lesson"] is None
     levels = c.get("/api/me/ai-lesson").json()["levels"]
-    assert [l["level"] for l in levels] == [1, 2, 3, 4, 5]
+    assert [l["level"] for l in levels] == [1, 2, 3]
 
     strip = c.post("/api/ai/comic-strip", json={"gender": "female"}).json()
     assert strip["ok"] is True and strip.get("lesson_generating") is True
@@ -338,13 +338,12 @@ def test_ai_lesson_generated_after_comic_and_replaces_previous(feed):
             lesson = d["lesson"]
             break
         time.sleep(0.1)
-    assert lesson and 1 <= lesson["level"] <= 5 and "第一步" in lesson["markdown"]
-    first_level = lesson["level"]
+    assert lesson and lesson["level"] == 1 and "第一步" in lesson["markdown"]
 
-    # Manual regenerate replaces previous lesson and never skips more than one level
+    # Regenerating never auto-upgrades: level only advances after answering the quiz right
     r = c.post("/api/me/ai-lesson/generate").json()
     assert r["lesson"]["id"] != lesson["id"]
-    assert r["lesson"]["level"] <= first_level + 1
+    assert r["lesson"]["level"] == 1
 
 
 def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatch):
@@ -361,10 +360,11 @@ def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatc
     lesson = gen["lesson"]
     recs = gen["recommendations"]
 
-    # 1. Public quiz has 3 questions and strips answer/explain
+    # 1. Public quiz: 3 questions (1 per level Lv.1-3), answers stripped, answer-gated progress
     quiz = lesson["quiz"]
-    assert quiz["total"] == 3 and quiz["passScore"] == 2
-    assert len(quiz["questions"]) == 3
+    assert quiz["total"] == 3 and quiz["passScore"] == 1 and quiz["perLevel"] == 1
+    assert [q["level"] for q in quiz["questions"]] == [1, 2, 3]
+    assert quiz["current_level"] == 1 and quiz["lv3_passed"] is False
     for q in quiz["questions"]:
         assert "answer" not in q and "explain" not in q
         assert len(q["choices"]) == 4
@@ -374,55 +374,57 @@ def test_ai_quiz_grading_and_3_pick_1_recommendations_and_boost(feed, monkeypatc
     assert len(rec_syms) == 3 and "AAPL" not in rec_syms
     assert recs["completed_buy"] is False and recs["can_boost"] is False
 
-    # 3. Grade quiz using exact stored answer keys
-    raw_info = _get_raw_quiz(c.app.state.engine.db, c.get("/api/me/portfolio").json()["username"])
-    assert raw_info is not None
-    _, raw_qs, _ = raw_info
-    correct_answers = {q["id"]: q["answer"] for q in raw_qs}
+    # 3. Answer-gated levels
+    uname = c.get("/api/me/portfolio").json()["username"]
+    _, raw_qs, _ = _get_raw_quiz(c.app.state.engine.db, uname)
+    ans = {q["level"]: q for q in raw_qs}
 
-    # Failing submit first (all wrong)
-    wrong_answers = {q["id"]: ("A" if q["answer"] != "A" else "B") for q in raw_qs}
-    bad_sub = c.post("/api/me/ai-lesson/quiz/submit", json={"answers": wrong_answers}).json()
-    assert bad_sub["score"] == 0 and bad_sub["passed"] is False
+    def submit(lv, right=True):
+        q = ans[lv]
+        pick = q["answer"] if right else ("A" if q["answer"] != "A" else "B")
+        return c.post("/api/me/ai-lesson/quiz/submit", json={"answers": {q["id"]: pick}}).json()
 
-    # Passing submit
-    good_sub = c.post("/api/me/ai-lesson/quiz/submit", json={"answers": correct_answers}).json()
-    assert good_sub["score"] == 3 and good_sub["passed"] is True
-    assert good_sub["recommendations"]["quiz_passed"] is True
-    assert good_sub["recommendations"]["can_boost"] is False  # still needs 1 of 3 buy
+    bad = submit(1, right=False)
+    assert bad["passed"] is False and bad["current_level"] == 1 and bad["leveled_up"] is False
+    # Regenerating keeps level 1 (never auto-upgrades)
+    assert c.post("/api/me/ai-lesson/generate").json()["lesson"]["level"] == 1
+    _, raw_qs, _ = _get_raw_quiz(c.app.state.engine.db, uname)
+    ans = {q["level"]: q for q in raw_qs}
 
-    # Cannot boost before buying 1 of 3
-    assert c.post("/api/me/ai-lesson/boost").status_code == 400
-
-    # 4. Quick-buy first recommended stock during RTH
+    g1 = submit(1)
+    assert g1["passed"] is True and g1["current_level"] == 2 and g1["leveled_up"] is True
+    assert g1["recommendations"]["can_boost"] is False
+    g2 = submit(2)
+    assert g2["current_level"] == 3 and g2["lv3_passed"] is False
+    # Lv.3 not passed yet: buying a pick still cannot boost
     pick1 = rec_syms[0]
     qb = c.post("/api/me/ai-lesson/quick-buy", json={"symbol": pick1, "qty": 1})
     assert qb.status_code == 200
-    qb_data = qb.json()
-    assert qb_data["order"]["status"] == "FILLED"
-    assert qb_data["recommendations"]["completed_buy"] is True
-    assert pick1 in qb_data["recommendations"]["bought_symbols"]
-    assert qb_data["recommendations"]["can_boost"] is True
+    assert c.post("/api/me/ai-lesson/boost").status_code == 400
+    g3 = submit(3)
+    assert g3["passed"] is True and g3["lv3_passed"] is True
+    recs3 = g3["recommendations"]
+    assert recs3["lv3_passed"] is True and recs3["can_boost"] is True
+    assert recs3["eligible_buy_usd"] > 0 and recs3["max_boost_buy_usd"] == 100000.0
 
-    # 5. Claim 1% boost -> cash increases by 1% equity, double-claim fails, and 3 new recs exclude pick1 & AAPL
+    # 4. Quick-buy above the USD 100,000 cap is rejected
+    assert c.post("/api/me/ai-lesson/quick-buy", json={"symbol": rec_syms[1], "qty": 10_000_000}).status_code == 400
+
+    # 5. Boost = +1% of eligible bought amount (not of account equity), once only
+    eligible = recs3["eligible_buy_usd"]
     pf_before = c.get("/api/me/portfolio").json()
     cash_before = next(a["cash"] for a in pf_before["accounts"] if a["currency"] == "USD")
-    equity = pf_before["total"]["equity"]
-
     b_res = c.post("/api/me/ai-lesson/boost")
     assert b_res.status_code == 200
     b_body = b_res.json()
     assert b_body["credited"] is True
-    assert b_body["amount"] == round(equity * 0.01, 2)
-
+    assert b_body["amount"] == round(eligible * 0.01, 2)
+    assert b_body["amount"] <= 1000.0
     pf_after = c.get("/api/me/portfolio").json()
     cash_after = next(a["cash"] for a in pf_after["accounts"] if a["currency"] == "USD")
     assert abs(cash_after - cash_before - b_body["amount"]) < 0.02
-
-    # Cannot double-claim same level
     assert c.post("/api/me/ai-lesson/boost").status_code == 400
 
-    # Next-round 3 picks exclude AAPL and pick1
     next_syms = [it["symbol"] for it in b_body["recommendations"]["items"]]
     assert len(next_syms) == 3
     assert "AAPL" not in next_syms and pick1 not in next_syms
@@ -626,7 +628,7 @@ def test_two_agent_story_and_ppt_lesson_pipeline(feed, monkeypatch):
     assert two_stage_res["pages"][0]["visual_prompt"] == stage2_payload["page_prompts"][0]["visual_prompt"]
     assert two_stage_res["pages"][0]["mode"] == "story"
     assert two_stage_res["pages"][1]["mode"] == "ppt"
-    assert len(two_stage_res["quiz"]["questions"]) == 3 and two_stage_res["quiz"]["passScore"] == 2
+    assert len(two_stage_res["quiz"]["questions"]) == 3 and two_stage_res["quiz"]["passScore"] == 1
     assert len(two_stage_res["pages"][1]["ppt_slide"]["bullets"]) == 3
 
 
@@ -1138,7 +1140,46 @@ def test_advisor_inspects_textbook_writes_prompt_brief_and_feeds_generators(feed
     assert any(custom_directive in (b["messages"][1]["content"] or "") for b in recorded)
 
 
+def test_advisor_portrait_has_no_tablet_card_overlay(feed, monkeypatch):
+    """Ensure AI advisor portrait no longer mounts data-comic-card or emits tablet_card quote overlays."""
+    from pathlib import Path
 
+    ai_agent_js = (Path(__file__).resolve().parent.parent / "static" / "ai-agent.js").read_text(encoding="utf-8")
+    assert "data-comic-card" not in ai_agent_js
+    assert "comic-tablet-card" not in ai_agent_js
 
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    step_idx = {"n": 0}
 
+    class FakeResp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return {"choices": [{"message": self._payload}]}
+
+    def fake_post(url, **kw):
+        if "chat/completions" not in str(url):
+            return FakeResp({"content": "{}"})
+        step_idx["n"] += 1
+        if step_idx["n"] == 1:
+            return FakeResp({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "q1", "type": "function", "function": {"name": "get_stock_quote", "arguments": '{"symbol": "NVDA"}'}},
+                ],
+            })
+        return FakeResp({
+            "role": "assistant",
+            "content": "英伟达目前报价已放在聊天正文里供你参考。\n[SUGGESTIONS: 看大盘走势 | 查其他美股 | 评估持仓风险]",
+        })
+
+    monkeypatch.setattr("requests.post", fake_post)
+    c = _authed_client(feed)
+    res = c.post("/api/ai/chat", json={"message": "看看英伟达现在怎么样"}).json()
+    assert "tablet_card" not in res
+    assert "get_stock_quote" in res.get("tools_used", [])
 

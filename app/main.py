@@ -831,10 +831,18 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
 
     @app.post("/api/me/ai-lesson/quick-buy")
     def quick_buy_recommended_stock(body: QuickBuyIn, user=Depends(current_user)):
-        """One-click buy for one of the recommended stocks (MARKET during RTH, LIMIT outside RTH)."""
+        """One-click buy for one of the recommended stocks (capped at USD 100,000 eligible for +1% boost)."""
         sym = guard(normalize, body.symbol)
         qty = max(1, int(body.qty or 1))
         live_sess = engine.session_fn()
+        q = guard(engine._quote, sym)
+        est_px = float(q.price) if allow_market_orders(live_sess) else round(float(q.price) * 1.005, 2)
+        cur_recs = guard(get_hydrated_recommendations, engine, user["username"])
+        already_usd = float(cur_recs.get("filled_buy_usd") or 0.0)
+        if est_px * qty + already_usd > 100_000.0 + 1e-6:
+            rem = max(0.0, 100_000.0 - already_usd)
+            max_q = int(rem // est_px) if est_px > 0 else 0
+            raise HTTPException(400, f"推薦股加成買入上限為 USD 100,000（目前最多可再買 {max_q} 股 {sym}）")
         if allow_market_orders(live_sess):
             order_res = guard(
                 engine.place_order,
@@ -842,7 +850,6 @@ def create_app(db_path=None, feed=None, pending_interval=None, cookie_secure=Non
                 reason="AI 持倉推薦選股（3選1）",
             )
         else:
-            q = guard(engine._quote, sym)
             limit_px = round(float(q.price) * 1.005, 2)
             order_res = guard(
                 engine.place_order,

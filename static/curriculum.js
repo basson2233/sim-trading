@@ -285,7 +285,7 @@ const lessonBook = {
 };
 
 function curLessonArtStyle() {
-  return typeof window.getSimArtStyle === "function" ? window.getSimArtStyle() : "";
+  return "";
 }
 
 function toggleLessonFullscreen(force) {
@@ -455,7 +455,8 @@ function renderLessonMangaPage(idx, flipDir) {
   syncLessonReadBtn();
 }
 
-function renderGeneratorBriefBox() {
+function renderGeneratorBriefBox() { return ""; }
+function _legacyBriefBox() {
   const b = CURRICULUM.generatorBrief;
   if (!b || (!b.prompt_text && !b.suggestions)) return "";
   const targetLabel = b.target === "lesson" ? "僅教材" : (b.target === "comic" ? "僅投資漫畫" : "教材 ＋ 投資漫畫");
@@ -498,7 +499,6 @@ function paintAiLessonView(ai, levels, generating) {
     `<div class="lv-actions">` +
       `<button type="button" class="btn primary small" id="aiAdvisorPlanBtn">🧠 讓 AI 顧問重新規劃教材（含 3 題小測＋漫畫提示詞）</button>` +
       `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
-      `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
       `<span class="muted">由 AI 顧問決定教什麼、出 3 題小測，再按教材推導漫畫提示詞</span>` +
     `</div>` +
     renderGeneratorBriefBox();
@@ -740,6 +740,16 @@ window.onAiLibraryDeleted = (kind, itemId) => {
 
 function renderLevelBar(ai, levels) {
   const lv = ai ? ai.level : 0;
+  const lvPassed = (ai && ai.quiz && ai.quiz.level_passed) || {};
+  const steps = (levels || []).map((l) => {
+    const done = !!lvPassed[String(l.level)];
+    const cls = done ? "done" : (l.level === lv ? "on" : "");
+    return `<div class="lv-step ${cls}" title="${esc(l.topic)}"><b>Lv.${l.level}${done ? " ✓" : ""}</b><span>${esc(l.name)}</span></div>`;
+  }).join("");
+  return `<div class="lv-bar">${steps}</div>`;
+}
+function _legacyLevelBar(ai, levels) {
+  const lv = ai ? ai.level : 0;
   const steps = (levels || []).map((l) => {
     const cls = l.level < lv ? "done" : (l.level === lv ? "on" : "");
     return `<div class="lv-step ${cls}" title="${esc(l.topic)}"><b>Lv.${l.level}</b><span>${esc(l.name)}</span></div>`;
@@ -780,12 +790,11 @@ async function renderLesson() {
       `<div class="lv-actions">` +
         `<button type="button" class="btn primary small" id="aiAdvisorPlanBtn">🧠 讓 AI 顧問規劃我的專屬漫畫教材（含 3 題小測）</button>` +
         `<button type="button" class="btn ghost small" id="learnLibraryBtn">📚 漫畫／教材歷史記錄</button>` +
-        `<span class="art-style-inline"><span class="muted" style="font-size:12px">🎨 畫風：</span><input type="text" class="art-style-input" maxlength="60" placeholder="留空預設新海誠（如：吉卜力、賽博朋克）"></span>` +
         `<span class="muted">由 AI 顧問決定教什麼、出 3 題小測，再按教材推導漫畫提示詞</span>` +
       `</div>` +
       renderGeneratorBriefBox();
     const intro = levels.length
-      ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.5 生成漫畫課本、配套小測與 3 隻推薦選股。</div>`
+      ? `<div class="lv-note">生成一次「📖 投資漫畫」或點擊下方按鈕後，AI 會根據你的交易和漫畫內容，從 Lv.1 到 Lv.3 生成漫畫課本（每級 1 題、答對才升級；答對 Lv.3 後買入推薦股享該股 +1% 收益加成，上限計入 USD 100,000）。</div>`
       : "";
     $("#learnLesson").innerHTML = (levels.length ? renderLevelBar(null, levels) : "") + genNote + intro + (levels.length ? actions : "") + mdToHtml(CURRICULUM.lessonMd);
     wireLessonActionButtons();
@@ -987,6 +996,65 @@ function wireMcHintButtons(questions, lessonId) {
 function renderAiMcForm() {
   const ai = CURRICULUM.aiLesson;
   const quiz = ai.quiz;
+  const curLv = Math.max(1, Math.min(3, Number(quiz.current_level || ai.level || 1)));
+  const lvPassed = quiz.level_passed || {};
+  const lv3Done = !!quiz.lv3_passed || !!lvPassed["3"];
+  const prev = quiz.attempt || null;
+  const detailsById = {};
+  if (prev && Array.isArray(prev.details)) prev.details.forEach((d) => { if (d && d.id) detailsById[d.id] = d; });
+  const answersById = (prev && prev.answers) || {};
+  const passedCount = ["1", "2", "3"].filter((k) => !!lvPassed[k]).length;
+  let html = `<div class="lv-note" style="margin-bottom:10px">🎯 <b>Lv.1 ～ Lv.3 闖關小測（每級 1 題，共 3 題）</b> · 已通關 <b>${passedCount} / 3</b> · 必須答對當前等級題目才可升級</div>`;
+  if (lv3Done) {
+    html += `<div class="mc-result pass"><b>🏆 恭喜完成 Lv.1 ～ Lv.3 全部闖關！</b><div class="muted" style="margin-top:4px">現在買入 AI 推薦股即可獲得該股 +1% 收益加成（最多計入買入額 USD 100,000，最高 +USD 1,000，限領一次）。</div><div style="margin-top:8px"><button type="button" class="btn primary small" id="aiMcGoRecBtn">👉 前往「推薦／加成」</button></div></div>`;
+  }
+  let active = false;
+  html += `<form id="mcForm">`;
+  (quiz.questions || []).forEach((q, idx) => {
+    const qLv = Number(q.level || (idx + 1));
+    const qLvName = q.level_name || "";
+    const isPassed = !!lvPassed[String(qLv)];
+    const detail = detailsById[q.id] || null;
+    const picked = answersById[q.id] || null;
+    if (isPassed) {
+      html += `<div class="mc-q correct" data-qid="${esc(q.id)}"><div class="mc-q-head"><h4>✅ Lv.${qLv} ${esc(qLvName)}（已答對）：${esc(q.stem)}</h4></div>`;
+      (q.choices || []).forEach((c) => {
+        const ck = (picked === c.key || (detail && detail.answer === c.key)) ? "checked" : "";
+        html += `<label class="mc-choice"><input type="radio" name="${esc(q.id)}" value="${esc(c.key)}" ${ck} disabled><span><b>${esc(c.key)}.</b> ${esc(c.text)}</span></label>`;
+      });
+      if (detail && detail.explain) html += `<div class="mc-explain"><b>正確${detail.answer ? "：" + esc(detail.answer) : ""}</b>　${esc(detail.explain)}</div>`;
+      html += `</div>`;
+      return;
+    }
+    if (qLv > curLv) {
+      html += `<div class="mc-q" style="opacity:.6"><div class="mc-q-head"><h4>🔒 Lv.${qLv} ${esc(qLvName)} — 答對 Lv.${qLv - 1} 後解鎖</h4></div></div>`;
+      return;
+    }
+    const failed = !CURRICULUM.aiQuizRetry && detail && detail.correct === false;
+    if (!failed) active = true;
+    html += `<div class="mc-q${failed ? " wrong" : ""}" data-qid="${esc(q.id)}"><div class="mc-q-head"><h4>🔥 當前關卡 Lv.${qLv} ${esc(qLvName)}：${esc(q.stem)}</h4><button type="button" class="btn ghost small mc-hint-btn" data-hint-qid="${esc(q.id)}" data-hint-qnum="${qLv}">🤖 AI 提示</button></div>`;
+    (q.choices || []).forEach((c) => {
+      const ck = (!CURRICULUM.aiQuizRetry && picked === c.key) ? "checked" : "";
+      html += `<label class="mc-choice"><input type="radio" name="${esc(q.id)}" value="${esc(c.key)}" ${ck} ${failed ? "disabled" : ""}><span><b>${esc(c.key)}.</b> ${esc(c.text)}</span></label>`;
+    });
+    html += `<div class="mc-hint-slot hidden" data-hint-slot="${esc(q.id)}"></div>`;
+    if (failed) html += `<div class="mc-explain"><b>❌ 答錯，尚未升級（仍為 Lv.${qLv}）</b>　${esc(detail.explain || "請回顧教材後再試。")}<div style="margin-top:8px"><button type="button" class="btn primary small" id="aiMcRetryBtn">🔄 重新作答 Lv.${qLv}</button></div></div>`;
+    html += `</div>`;
+  });
+  if (active) html += `<button class="btn primary" type="submit">提交 Lv.${curLv} 晉級答案</button>`;
+  html += `</form>`;
+  $("#learnMc").innerHTML = html;
+  wireMcHintButtons(quiz.questions || [], ai.id);
+  const form = $("#mcForm");
+  if (form && active) form.addEventListener("submit", onMcSubmit);
+  const retry = $("#aiMcRetryBtn");
+  if (retry) retry.onclick = () => { CURRICULUM.aiQuizRetry = true; renderMcForm(); };
+  const goRec = $("#aiMcGoRecBtn");
+  if (goRec) goRec.onclick = () => showLearnPane("status");
+}
+function _legacyAiMcForm() {
+  const ai = CURRICULUM.aiLesson;
+  const quiz = ai.quiz;
   const prev = CURRICULUM.aiQuizRetry ? null : quiz.attempt;
   const hasDetails = !!(prev && Array.isArray(prev.details) && prev.details.length);
   const locked = hasDetails;
@@ -1152,6 +1220,34 @@ async function onMcSubmit(e) {
   e.preventDefault();
   const form = e.target;
   if (CURRICULUM.aiLesson && CURRICULUM.aiLesson.quiz) {
+    const quiz = CURRICULUM.aiLesson.quiz;
+    const curLv = Math.max(1, Math.min(3, Number(quiz.current_level || CURRICULUM.aiLesson.level || 1)));
+    const activeQ = (quiz.questions || []).find((q, i) => Number(q.level || (i + 1)) === curLv);
+    if (!activeQ) return;
+    const el = form.querySelector(`input[name="${activeQ.id}"]:checked`);
+    if (!el) { toast(`請先選擇 Lv.${curLv} 題目的答案`); return; }
+    try {
+      const res = await api("/api/me/ai-lesson/quiz/submit", { method: "POST", body: { answers: { [activeQ.id]: el.value }, lesson_id: CURRICULUM.aiLesson.id } });
+      CURRICULUM.aiQuizRetry = false;
+      const newLv = res.current_level || curLv;
+      CURRICULUM.aiLesson.level = newLv;
+      const info = (CURRICULUM.aiLevels || []).find((x) => x.level === newLv);
+      if (info) { CURRICULUM.aiLesson.level_name = info.name; CURRICULUM.aiLesson.level_topic = info.topic; $("#learnWeekBadge").textContent = `Lv.${newLv} ${info.name}・${info.topic}`; }
+      quiz.current_level = newLv;
+      quiz.level_passed = res.level_passed || quiz.level_passed;
+      quiz.lv3_passed = !!res.lv3_passed;
+      quiz.attempt = res;
+      if (res.recommendations) CURRICULUM.aiRecs = res.recommendations;
+      const bar = $("#learnLesson .lv-bar");
+      if (bar) bar.outerHTML = renderLevelBar(CURRICULUM.aiLesson, CURRICULUM.aiLevels || []);
+      if (res.passed && res.lv3_passed) toast("🏆 答對 Lv.3！買入推薦股可享 +1% 收益加成（上限 $100,000）");
+      else if (res.passed) toast(`🎉 答對！已升級至 Lv.${newLv}`);
+      else toast(`❌ 答錯了，仍為 Lv.${curLv}，看解析後再試`);
+      renderMcForm(); updateSideSummary(); renderUniverseChips();
+    } catch (err) { toast(err.message || "提交小測失敗"); }
+    return;
+  }
+  if (false) {
     const quiz = CURRICULUM.aiLesson.quiz;
     const answers = {};
     let missing = 0;

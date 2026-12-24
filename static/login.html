@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登入・模擬股票交易平台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css?v=20261218c">
+<link rel="stylesheet" href="/static/style.css?v=20261218g">
 </head>
 <body class="auth-page">
 <div class="auth-box" id="authBox">
@@ -87,7 +87,7 @@
   </div>
 </div>
 
-<script src="/static/ai-agent.js?v=20261218c"></script>
+<script src="/static/ai-agent.js?v=20261218g"></script>
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -197,7 +197,6 @@ async function sendAiRegQuery(text) {
       body: JSON.stringify({message: text, history: histToSend})
     });
     const data = await res.json();
-    aiCtrl.setTabletCard(data.tablet_card || null);
     if (data.prefill) {
       if (data.prefill.username) $("#rUsername").value = data.prefill.username;
       if (data.prefill.email) $("#rEmail").value = data.prefill.email;

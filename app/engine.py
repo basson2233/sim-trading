@@ -534,6 +534,10 @@ class Engine:
             with self._tx() as db:
                 for t in ("positions", "orders", "trades", "curriculum_compliance", "curriculum_boosts"):
                     db.execute(f"DELETE FROM {t} WHERE user_id = ?", (u["id"],))
+                try:
+                    db.execute("DELETE FROM ai_user_progress WHERE username = ?", (u["username"],))
+                except sqlite3.OperationalError:
+                    pass
                 db.execute("DELETE FROM cash WHERE user_id = ?", (u["id"],))
                 for ccy, amt in self.initial_cash.items():
                     db.execute("INSERT INTO cash(user_id, currency, initial, balance) VALUES (?,?,?,?)",

@@ -181,3 +181,38 @@ def test_overnight_limit_fills_and_market_rejected(feed):
     assert o["status"] == "FILLED"
     assert o["session"] == SESSION_OVERNIGHT
     assert eng.trades("alice")[0]["session"] == SESSION_OVERNIGHT
+
+
+def test_yahoo_quote_uses_pre_and_post_bars_for_extended_sessions(monkeypatch):
+    """PRE/AFTER quotes must use real extended-hours prices, not the previous close."""
+    import app.quotes as qmod
+    from app.quotes import YahooFeed
+
+    res = {
+        "meta": {
+            "regularMarketPrice": 141.22, "regularMarketTime": 1000, "chartPreviousClose": 137.77,
+            "currency": "USD", "longName": "NVIDIA",
+            "currentTradingPeriod": {
+                "pre": {"start": 100, "end": 200},
+                "regular": {"start": 200, "end": 300},
+                "post": {"start": 300, "end": 400},
+            },
+        },
+        "timestamp": [110, 190, 250, 299, 310, 399],
+        "indicators": {"quote": [{"close": [135.0, 136.5, 140.0, 141.22, 141.5, 141.77]}]},
+    }
+    feed = YahooFeed()
+    monkeypatch.setattr(feed, "_fetch", lambda *a, **k: res)
+
+    monkeypatch.setattr(qmod, "session_at", lambda *a, **k: "PRE")
+    q = feed.quote("NVDA")
+    assert q.price == 136.5 and q.price_source == "extended"
+    d = q.to_dict()
+    assert d["pre_price"] == 136.5 and d["regular_price"] == 141.22 and d["post_price"] == 141.77
+    assert d["pre_change"] == round(136.5 - 137.77, 4)
+    assert d["post_change"] == round(141.77 - 141.22, 4)
+    assert d["overnight_price"] == 141.77 and d["overnight_is_ref"] is True
+
+    monkeypatch.setattr(qmod, "session_at", lambda *a, **k: "AFTER")
+    q2 = feed.quote("NVDA")
+    assert q2.price == 141.77 and q2.price_source == "extended"

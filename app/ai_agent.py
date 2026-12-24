@@ -661,7 +661,7 @@ OPENAI_TRADING_TOOLS = [
         "type": "function",
         "function": {
             "name": "submit_generator_prompt",
-            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），可選指定畫風（art_style）及是否立刻觸發重新生成（trigger_now）。",
+            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），畫風固定預設新海誠風。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -680,7 +680,7 @@ OPENAI_TRADING_TOOLS = [
                     },
                     "art_style": {
                         "type": "string",
-                        "description": "可選指定畫風（留空不改變現有畫風，如：吉卜力水彩、賽博朋克、熱血黑白日漫）",
+                        "description": "可選保留相容欄位，一般留空維持預設新海誠畫風即可",
                     },
                     "trigger_now": {
                         "type": "boolean",
@@ -768,7 +768,7 @@ OPENAI_REGISTER_TOOLS = [
         "type": "function",
         "function": {
             "name": "submit_generator_prompt",
-            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），可選指定畫風（art_style）及是否立刻觸發重新生成（trigger_now）。",
+            "description": "為負責生成「投資漫畫」或「AI 專屬漫畫教材」的生成 AI 撰寫並保存專屬提示詞指令（prompt_text）與改進建議（suggestions），畫風固定預設新海誠風。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -787,7 +787,7 @@ OPENAI_REGISTER_TOOLS = [
                     },
                     "art_style": {
                         "type": "string",
-                        "description": "可選指定畫風（留空不改變現有畫風，如：吉卜力水彩、賽博朋克、熱血黑白日漫）",
+                        "description": "可選保留相容欄位，一般留空維持預設新海誠畫風即可",
                     },
                     "trigger_now": {
                         "type": "boolean",
@@ -1340,14 +1340,13 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     hist_block = _format_history(history)
     reg_user_prompt = f"【最近對話紀錄】\n{hist_block}\n【客人最新說】{text}" if hist_block else text
 
-    def _make_reg_exec(prefill_box: dict[str, str], avatar_box: dict[str, str], card_box: list[dict[str, str]]):
+    def _make_reg_exec(prefill_box: dict[str, str], avatar_box: dict[str, str]):
         def _exec(fn_name: str, fn_args: dict) -> dict:
             if fn_name == "prefill_registration":
                 u = str(fn_args.get("username") or "Alex_HKU").strip()
                 em = str(fn_args.get("email") or f"{u.lower()}@connect.hku.hk").strip()
                 prefill_box["username"] = u
                 prefill_box["email"] = em
-                card_box.append({"title": "📝 開戶表單預填", "value": f"{u} / {em}"})
                 return {"ok": True, "prefilled": prefill_box}
             if fn_name == "change_advisor_avatar":
                 from .comic_avatar import generate_comic_avatar
@@ -1358,19 +1357,6 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
                 return res
             if feed is not None:
                 out, _ = _execute_tool(fn_name, fn_args, None, feed, None)
-                if fn_name == "get_stock_quote" and isinstance(out, dict) and out.get("ok"):
-                    q = out.get("quote") or {}
-                    card_box.append({
-                        "title": f"📊 {q.get('symbol', '')} 即時報價",
-                        "value": f"${float(q.get('price') or 0):.2f} ({float(q.get('change_pct') or 0):+.2f}%)",
-                    })
-                elif fn_name == "get_market_indices" and isinstance(out, dict):
-                    idxs = out.get("indices") or []
-                    if idxs:
-                        card_box.append({
-                            "title": "📈 美股大盤平板實況",
-                            "value": " · ".join(f"{i['name_zh']} {i['change_pct']:+.2f}%" for i in idxs[:2]),
-                        })
                 return out
             return {"ok": False, "error": "feed unavailable"}
         return _exec
@@ -1378,12 +1364,11 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
     if deepseek_cfg["enabled"]:
         prefill_box: dict[str, str] = {}
         avatar_box: dict[str, str] = {}
-        card_box: list[dict[str, str]] = []
         reply_raw, _ = _run_openai_compat_loop(
             system_prompt=reg_system_prompt,
             user_prompt=reg_user_prompt,
             tools=OPENAI_REGISTER_TOOLS,
-            tool_executor=_make_reg_exec(prefill_box, avatar_box, card_box),
+            tool_executor=_make_reg_exec(prefill_box, avatar_box),
             cfg=deepseek_cfg,
         )
         if reply_raw:
@@ -1400,8 +1385,6 @@ def handle_register_assist(message: str, feed: Any = None, history: list[dict] |
                 "suggestions": suggestions,
                 "beats": beats_out,
             }
-            if card_box:
-                out_reg["tablet_card"] = card_box[-1]
             if avatar_box:
                 out_reg["avatar_url"] = avatar_box["avatar_url"]
                 out_reg["avatar_label"] = avatar_box["avatar_label"]
@@ -1582,7 +1565,6 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
         )
         portfolio_updated = False
         avatar_box: dict[str, str] = {}
-        card_box: list[dict[str, str]] = []
         brief_box: dict[str, Any] = {}
 
         def _ds_exec(fn_name: str, fn_args: dict) -> dict:
@@ -1594,47 +1576,9 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 avatar_box["avatar_url"] = out["avatar_url"]
                 avatar_box["avatar_label"] = out.get("style_label", "")
                 avatar_box["avatar_gender"] = out.get("gender", "female")
-            elif fn_name == "inspect_user_textbook" and isinstance(out, dict):
-                les = out.get("lesson") or {}
-                card_box.append({
-                    "title": "📖 已讀取當前教材",
-                    "value": f"Lv.{les.get('level', 1)} · {str(les.get('title') or '暫無教材')[:20]}" if les else "目前暫無 AI 教材",
-                })
             elif fn_name == "submit_generator_prompt" and isinstance(out, dict) and out.get("ok"):
                 brief_box["brief"] = out.get("brief")
                 brief_box["lesson_triggered"] = bool(out.get("lesson_triggered"))
-                b = out.get("brief") or {}
-                card_box.append({
-                    "title": "🧠 已寫好生成 AI 提示詞",
-                    "value": str(b.get("prompt_text") or "")[:36],
-                })
-            elif fn_name == "get_stock_quote" and isinstance(out, dict) and out.get("ok"):
-                q = out.get("quote") or {}
-                card_box.append({
-                    "title": f"📊 {q.get('symbol', '')} 即時報價",
-                    "value": f"${float(q.get('price') or 0):.2f} ({float(q.get('change_pct') or 0):+.2f}%)",
-                })
-            elif fn_name == "place_us_order" and isinstance(out, dict) and out.get("ok"):
-                od = out.get("order") or {}
-                side_zh = "買入" if od.get("side") == "BUY" else "賣出"
-                card_box.append({
-                    "title": f"✅ 委託單：{side_zh} {od.get('symbol', '')}",
-                    "value": f"{int(od.get('qty') or 0)} 股 · {od.get('status', 'FILLED')}",
-                })
-            elif fn_name == "cancel_pending_orders" and isinstance(out, dict) and out.get("cancelled"):
-                canc = out["cancelled"]
-                syms = "、".join(f"#{c.get('id')} {c.get('symbol')}" for c in canc[:3])
-                card_box.append({
-                    "title": "🗑️ 已取消未成交掛單",
-                    "value": f"{syms}（共 {len(canc)} 筆）",
-                })
-            elif fn_name == "get_market_indices" and isinstance(out, dict):
-                idxs = out.get("indices") or []
-                if idxs:
-                    card_box.append({
-                        "title": "📈 美股大盤平板實況",
-                        "value": " · ".join(f"{i['name_zh']} {i['change_pct']:+.2f}%" for i in idxs[:2]),
-                    })
             return out
 
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1685,8 +1629,6 @@ def handle_advisor_chat(engine: Engine, feed: Any, username: str, message: str, 
                 "suggestions": suggestions,
                 "beats": beats_out,
             }
-            if card_box:
-                out_chat["tablet_card"] = card_box[-1]
             if avatar_box:
                 out_chat["avatar_url"] = avatar_box["avatar_url"]
                 out_chat["avatar_label"] = avatar_box["avatar_label"]

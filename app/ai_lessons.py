@@ -32,23 +32,23 @@ from .universe import UNIVERSE
 
 log = logging.getLogger("sim-trading")
 
+MAX_LEVEL = 3
 QUIZ_TOTAL = 3
-QUIZ_PASS_SCORE = 2
+QUIZ_PER_LEVEL = 1
+QUIZ_PASS_SCORE = 1
+MAX_BOOST_BUY_USD = 100_000.0
+STOCK_RETURN_BOOST_PCT = 0.01
 
 LEVELS = [
-    {"level": 1, "name": "入门", "topic": "认识股票与账户"},
-    {"level": 2, "name": "基础", "topic": "仓位与分散配置"},
-    {"level": 3, "name": "进阶", "topic": "基本面与估值"},
-    {"level": 4, "name": "中高阶", "topic": "风险管理与组合优化"},
-    {"level": 5, "name": "高阶", "topic": "策略体系与宏观视野"},
+    {"level": 1, "name": "入门", "topic": "认识股票与仓位分散"},
+    {"level": 2, "name": "进阶", "topic": "基本面估值与回撤风控"},
+    {"level": 3, "name": "高阶", "topic": "长期组合配置与实战纪律"},
 ]
 
 _LEVEL_LONG_TERM_CONCEPTS: dict[int, str] = {
-    1: "时间复利与「留在市场里的时间」远胜频繁猜涨跌",
-    2: "跨行业低相关性配置与核心宽基 ETF 底仓",
-    3: "企业护城河、自由现金流与长期内在价值",
-    4: "回撤数学（跌50%需涨100%回本）与定期再平衡纪律",
-    5: "核心-卫星长期资产配置与穿越牛熊周期",
+    1: "时间复利、仓位控制与跨行业低相关性分散（核心宽基 ETF 底仓）",
+    2: "企业护城河、自由现金流与回撤非对称数学（跌50%需涨100%回本）",
+    3: "核心-卫星长期资产配置、定期再平衡纪律与穿越牛熊周期",
 }
 
 _UNIVERSE_MAP: dict[str, dict[str, Any]] = {u["symbol"]: u for u in UNIVERSE}
@@ -122,6 +122,66 @@ def ensure_lesson_schema(db: Any) -> None:
         "prompt_text TEXT NOT NULL DEFAULT '', art_style TEXT DEFAULT '', "
         "suggestions TEXT DEFAULT '', updated_at TEXT NOT NULL)"
     )
+
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS ai_user_progress ("
+        "username TEXT PRIMARY KEY, current_level INTEGER NOT NULL DEFAULT 1, "
+        "lv1_passed INTEGER NOT NULL DEFAULT 0, lv2_passed INTEGER NOT NULL DEFAULT 0, "
+        "lv3_passed INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)"
+    )
+
+
+def get_user_progress(db: Any, username: str) -> dict[str, Any]:
+    """Return answer-gated Lv.1..Lv.3 progression for `username` (only advances when quiz is answered right)."""
+    ensure_lesson_schema(db)
+    row = db.execute(
+        "SELECT current_level, lv1_passed, lv2_passed, lv3_passed FROM ai_user_progress WHERE username = ?",
+        (username,),
+    ).fetchone()
+    if not row:
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute(
+            "INSERT OR IGNORE INTO ai_user_progress(username, current_level, lv1_passed, lv2_passed, lv3_passed, updated_at) "
+            "VALUES (?,1,0,0,0,?)",
+            (username, now),
+        )
+        return {
+            "current_level": 1,
+            "lv1_passed": False,
+            "lv2_passed": False,
+            "lv3_passed": False,
+        }
+    return {
+        "current_level": max(1, min(MAX_LEVEL, int(row[0] or 1))),
+        "lv1_passed": bool(row[1]),
+        "lv2_passed": bool(row[2]),
+        "lv3_passed": bool(row[3]),
+    }
+
+
+def _set_user_progress(
+    db: Any,
+    username: str,
+    *,
+    current_level: int,
+    lv1_passed: bool,
+    lv2_passed: bool,
+    lv3_passed: bool,
+) -> dict[str, Any]:
+    ensure_lesson_schema(db)
+    cur_lv = max(1, min(MAX_LEVEL, int(current_level or 1)))
+    now = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        "INSERT OR REPLACE INTO ai_user_progress(username, current_level, lv1_passed, lv2_passed, lv3_passed, updated_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (username, cur_lv, 1 if lv1_passed else 0, 1 if lv2_passed else 0, 1 if lv3_passed else 0, now),
+    )
+    return {
+        "current_level": cur_lv,
+        "lv1_passed": bool(lv1_passed),
+        "lv2_passed": bool(lv2_passed),
+        "lv3_passed": bool(lv3_passed),
+    }
 
 
 def get_generator_brief(db: Any, username: str) -> dict[str, Any] | None:
@@ -408,12 +468,14 @@ def _fallback_quiz(level: int, comic: dict[str, Any] | None, story: dict[str, An
     comic = comic or {}
     held = _held_symbols(story.get("positions"))
     main_sym = held[0] if held else "AAPL"
-    info = LEVELS[max(1, min(5, level)) - 1]
+    lv = max(1, min(MAX_LEVEL, int(level)))
+    info = LEVELS[lv - 1]
     comic_tip = str(comic.get("lesson") or "").strip() or f"围绕本级「{info['topic']}」，注重仓位控制与跨行业分散"
 
     raw = [
         {
-            "stem": f"结合你刚学习的 Lv.{level}（{info['name']}）教材，关于「{comic_tip[:36]}」，以下哪项做法最合理？",
+            "level": 1,
+            "stem": f"【Lv.1 入门】结合教材中「{comic_tip[:30]}」，初学美股配置时以下哪项做法最合理？",
             "choices": [
                 {"key": "A", "text": "把全部资金压在涨得最快的一只热门股票上"},
                 {"key": "B", "text": "控制单只个股仓位并跨行业或搭配宽基 ETF 分散配置"},
@@ -421,56 +483,37 @@ def _fallback_quiz(level: int, comic: dict[str, Any] | None, story: dict[str, An
                 {"key": "D", "text": "只要股票名字不同，哪怕全在同一行业也算充分分散"},
             ],
             "answer": "B",
-            "explain": "真正的分散配置需要跨行业与跨资产类别，单一赛道的股票容易同涨同跌。",
+            "explain": "Lv.1 入门要点：真正的分散配置需要跨行业或以宽基 ETF 做底仓，单一赛道的股票容易同涨同跌。",
         },
         {
-            "stem": f"假设你目前持有 {main_sym}，若想降低单一公司突发利空带来的回撤冲击，单只个股仓位一般建议控制在总资产的什么范围？",
+            "level": 2,
+            "stem": f"【Lv.2 进阶】若组合中重仓 {main_sym} 且遇到突发利空导致深度回调，关于仓位上限与回撤控制哪项正确？",
             "choices": [
-                {"key": "A", "text": "80%～100%，集中才能暴富"},
-                {"key": "B", "text": "15%～30% 以内，搭配核心底仓和现金缓冲"},
-                {"key": "C", "text": "必须正好 50%，其余全部空仓"},
-                {"key": "D", "text": "仓位比例对总资产波动没有任何影响"},
+                {"key": "A", "text": "80%～100% 满仓单票才能尽快暴富"},
+                {"key": "B", "text": "单只个股控制在总资产 15%～30% 以内，避免 -50% 需 +100% 才回本的重创"},
+                {"key": "C", "text": "只要亏损就不断加倍融资摊平成本"},
+                {"key": "D", "text": "回撤 50% 之后只需再涨 50% 就能回本"},
             ],
             "answer": "B",
-            "explain": "把单只个股控制在总权益 15%～30% 之内，可以在享受增长的同时防止单票黑天鹅重创账户。",
+            "explain": "Lv.2 进阶要点：亏 50% 需要后续涨 100% 才能回本，因此必须限制单票风险暴露并留足缓冲。",
         },
         {
-            "stem": "为什么课程建议在组合中加入像 SPY 或 QQQ 这类宽基 ETF 作为核心底仓？",
+            "level": 3,
+            "stem": "【Lv.3 高阶】建立长期「核心-卫星」美股组合时，为什么建议先用 SPY/QQQ 等宽基 ETF 搭配低相关性龙头并写下买入理由？",
             "choices": [
-                {"key": "A", "text": "因为 ETF 保证每天上涨、永远不会亏损"},
-                {"key": "B", "text": "因为一篮子成分股自动分散了个别公司经营风险"},
-                {"key": "C", "text": "因为买入 ETF 后就再也不需要复盘账户"},
-                {"key": "D", "text": "因为 ETF 的价格永远固定不变"},
+                {"key": "A", "text": "因为宽基 ETF 保证每天上涨、永远不会下跌"},
+                {"key": "B", "text": "因为核心宽基底仓能分散非系统性风险，明确长期纪律能避免盘中情绪化追高杀跌"},
+                {"key": "C", "text": "因为买入后就再也不需要定期再平衡与复盘"},
+                {"key": "D", "text": "因为所有行业在同一经济周期永远同涨同跌"},
             ],
             "answer": "B",
-            "explain": "宽基 ETF 跟踪整个指数的一篮子企业，能显著平滑个股的非系统性风险（但仍有市场波动）。",
-        },
-        {
-            "stem": "在美股模拟账户中下单买入推荐股票前，以下哪一项最符合纪律化交易习惯？",
-            "choices": [
-                {"key": "A", "text": "写下简短的买入理由，确认它与现有持仓形成互补且资金留有余地"},
-                {"key": "B", "text": "看到别人买什么就立刻全仓跟买，不需要任何理由"},
-                {"key": "C", "text": "只要股价跌了一天就马上盲目加倍抄底"},
-                {"key": "D", "text": "从不检查账户现金余额与仓位比例"},
-            ],
-            "answer": "A",
-            "explain": "记录买入理由并核对仓位与现金缓冲，能帮助你避免情绪化追高杀跌，也方便后续复盘。",
-        },
-        {
-            "stem": "如果组合里的股票全部集中在高波动科技成长板块，当科技板块整体回调时通常会发生什么？",
-            "choices": [
-                {"key": "A", "text": "几只股票互相完全对冲，账户净值纹丝不动"},
-                {"key": "B", "text": "多只持仓容易同步下跌，导致账户整体回撤放大"},
-                {"key": "C", "text": "所有股票会自动转化为美元现金"},
-                {"key": "D", "text": "持仓股数会随着下跌自动翻倍"},
-            ],
-            "answer": "B",
-            "explain": "同一板块股票具有高度相关性，市场风格切换时往往同步回撤，因此需要跨行业配置。",
+            "explain": "Lv.3 高阶要点：以宽基 ETF 与跨行业稳健龙头作为长期核心底仓，配合纪律化再平衡，方能稳健穿越牛熊周期。",
         },
     ]
     return [
         {
             "id": f"ai_q{idx + 1}",
+            "level": int(item.get("level") or (idx + 1)),
             "stem": item["stem"],
             "choices": item["choices"],
             "answer": item["answer"],
@@ -530,6 +573,7 @@ def _normalize_quiz(raw_questions: Any, level: int, comic: dict[str, Any] | None
     return [
         {
             "id": f"ai_q{idx + 1}",
+            "level": min(MAX_LEVEL, idx + 1),
             "stem": q["stem"],
             "choices": q["choices"],
             "answer": q["answer"],
@@ -539,15 +583,36 @@ def _normalize_quiz(raw_questions: Any, level: int, comic: dict[str, Any] | None
     ]
 
 
-def public_ai_quiz(quiz_list: list[dict[str, Any]], attempt: dict[str, Any] | None, lesson_id: int) -> dict[str, Any]:
+def public_ai_quiz(
+    quiz_list: list[dict[str, Any]],
+    attempt: dict[str, Any] | None,
+    lesson_id: int,
+    progress: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Strip answer keys & explanations before sending AI quiz to clients."""
+    prog = progress or {"current_level": 1, "lv1_passed": False, "lv2_passed": False, "lv3_passed": False}
+    cur_lv = max(1, min(MAX_LEVEL, int(prog.get("current_level") or 1)))
     return {
         "lesson_id": lesson_id,
         "total": len(quiz_list),
+        "perLevel": QUIZ_PER_LEVEL,
         "passScore": QUIZ_PASS_SCORE,
+        "current_level": cur_lv,
+        "level_passed": {
+            "1": bool(prog.get("lv1_passed")),
+            "2": bool(prog.get("lv2_passed")),
+            "3": bool(prog.get("lv3_passed")),
+        },
+        "lv3_passed": bool(prog.get("lv3_passed")),
         "questions": [
-            {"id": q["id"], "stem": q["stem"], "choices": q["choices"]}
-            for q in quiz_list
+            {
+                "id": q["id"],
+                "level": min(MAX_LEVEL, int(q.get("level") or (idx + 1))),
+                "level_name": LEVELS[min(MAX_LEVEL, int(q.get("level") or (idx + 1))) - 1]["name"],
+                "stem": q["stem"],
+                "choices": q["choices"],
+            }
+            for idx, q in enumerate(quiz_list)
         ],
         "attempt": attempt,
     }
@@ -692,7 +757,7 @@ def _normalize_ppt_slide(raw_slide: Any, fallback_slide: dict[str, Any] | None =
 def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict[str, Any] | None) -> list[dict[str, Any]]:
     story = story or {}
     comic = comic or {}
-    lv = max(1, min(5, int(level)))
+    lv = max(1, min(MAX_LEVEL, int(level)))
     info = LEVELS[lv - 1]
     lt_concept = _LEVEL_LONG_TERM_CONCEPTS.get(lv, "长期分散与复利")
     positions = story.get("positions") or []
@@ -789,7 +854,7 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
             ],
             "dialogue": "把仓位配匀，晚上终于不用瞎盯盘了。这就去做小测，再补一只底仓！",
             "caption": "夕阳把海面染成金线，主角边走边用手机记下三条长期投资纪律，心情踏实了许多。完成本课小测并在「推荐／加成」买入 1 只互补美股即可升级。",
-            "key_point": "学练结合：小测及格（≥4/5）+ 3 选 1 买入互补长期底仓。",
+            "key_point": "学练结合：依次答对 Lv.1→Lv.3 小测题目，并在「推荐／加成」买入推荐股（上限 $100,000）享 +1% 收益加成。",
             "visual_prompt": "golden hour sunset along Victoria Harbour promenade with towering glowing clouds, university student smiling peacefully holding smartphone beside financial mentor",
         },
     ]
@@ -942,7 +1007,12 @@ def _markdown_to_pages_backfill(level: int, title: str, markdown: str, comic_tit
     return _fallback_lesson_pages(level, {"title": comic_title}, {})
 
 
-def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+def _row_to_lesson_dict(
+    row: Any,
+    db: Any | None = None,
+    progress: dict[str, Any] | None = None,
+    use_progress_level: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
     row_id, level_raw, title, markdown, comic_title, created_at, quiz_raw, attempt_raw = (
         row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]
     )
@@ -950,7 +1020,9 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
     director_note = (row[9] if len(row) > 9 else None) or ""
     art_style = (row[10] if len(row) > 10 else None) or ""
     comic_prompt = (row[11] if len(row) > 11 else None) or ""
-    lv = max(1, min(5, int(level_raw)))
+    lv = max(1, min(MAX_LEVEL, int(level_raw)))
+    if use_progress_level and progress:
+        lv = max(1, min(MAX_LEVEL, int(progress.get("current_level") or lv)))
 
     quiz_list: list[dict[str, Any]] | None = None
     if quiz_raw:
@@ -970,6 +1042,10 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
                 )
             except Exception:
                 pass
+    else:
+        for idx, q in enumerate(quiz_list):
+            if isinstance(q, dict) and not q.get("level"):
+                q["level"] = min(MAX_LEVEL, idx + 1)
 
     pages: list[dict[str, Any]] | None = None
     if pages_raw:
@@ -1025,7 +1101,7 @@ def _row_to_lesson_dict(row: Any, db: Any | None = None) -> tuple[dict[str, Any]
         "pages": pages,
         "comic_title": comic_title or "",
         "created_at": created_at,
-        "quiz": public_ai_quiz(quiz_list, attempt, row_id),
+        "quiz": public_ai_quiz(quiz_list, attempt, row_id, progress=progress),
     }
     return lesson_dict, quiz_list, attempt
 
@@ -1039,7 +1115,8 @@ def get_latest_lesson(db: Any, username: str) -> dict[str, Any] | None:
     ).fetchone()
     if not row:
         return None
-    lesson_dict, _, _ = _row_to_lesson_dict(row, db=db)
+    prog = get_user_progress(db, username)
+    lesson_dict, _, _ = _row_to_lesson_dict(row, db=db, progress=prog, use_progress_level=True)
     return lesson_dict
 
 
@@ -1059,7 +1136,8 @@ def _get_raw_quiz(db: Any, username: str, lesson_id: int | None = None) -> tuple
         ).fetchone()
     if not row:
         return None
-    lesson_dict, quiz_list, attempt = _row_to_lesson_dict(row, db=db)
+    prog = get_user_progress(db, username)
+    lesson_dict, quiz_list, attempt = _row_to_lesson_dict(row, db=db, progress=prog, use_progress_level=True)
     return lesson_dict["id"], quiz_list, attempt
 
 
@@ -1221,7 +1299,7 @@ def list_user_ai_library(db: Any, username: str, limit: int = 60) -> dict[str, A
         })
 
     for lid, lv_raw, ltitle, comic_title, pages_raw, created_at in lessons:
-        lv = max(1, min(5, int(lv_raw)))
+        lv = max(1, min(MAX_LEVEL, int(lv_raw)))
         try:
             pages = json.loads(pages_raw) if pages_raw else []
         except Exception:
@@ -1282,7 +1360,8 @@ def get_user_ai_library_item(db: Any, username: str, kind: str, item_id: int) ->
         ).fetchone()
         if not row:
             return None
-        lesson_dict, _, _ = _row_to_lesson_dict(row, db=db)
+        prog = get_user_progress(db, username)
+        lesson_dict, _, _ = _row_to_lesson_dict(row, db=db, progress=prog, use_progress_level=False)
         return {"kind": "lesson", **lesson_dict}
     return None
 
@@ -1343,16 +1422,14 @@ def save_recommendations(
 
 
 def _next_level(prev_level: int | None, story: dict[str, Any]) -> int:
-    """Heuristic starting level when the LLM is unavailable; never jumps more than +1."""
+    """Return locked current level (never auto-upgrades on generation; only quiz passes advance levels)."""
     if prev_level is None:
-        n_trades = len(story.get("recent_trades") or [])
-        n_pos = len(story.get("positions") or [])
-        return 1 if n_trades == 0 else (2 if n_pos >= 1 else 1)
-    return max(1, min(5, prev_level + 1))
+        return 1
+    return max(1, min(MAX_LEVEL, int(prev_level)))
 
 
 def _fallback_lesson(level: int, comic: dict[str, Any], story: dict[str, Any]) -> tuple[str, str]:
-    info = LEVELS[level - 1]
+    info = LEVELS[max(1, min(MAX_LEVEL, int(level))) - 1]
     positions = story.get("positions") or []
     syms = "、".join(str(p.get("symbol")) for p in positions[:5] if p.get("symbol")) or "暂无持仓"
     comic_lesson = str(comic.get("lesson") or "").strip()
@@ -1366,16 +1443,15 @@ def _fallback_lesson(level: int, comic: dict[str, Any], story: dict[str, Any]) -
         "- 先弄清楚每只股票为什么买，写下一句买入理由。\n"
         "- 单只股票建议不超过总资产的 15%～30%。\n"
         "- 用宽基 ETF（如 SPY、QQQ）做底仓，可以降低单一公司风险。\n\n"
-        "## 第四步：动手练习\n\n1. 先完成本课「小测」巩固知识点。\n"
-        "2. 到「推荐／加成」页，从 AI 根据你持仓推荐的 3 只股票中选买 1 只优化组合。\n"
-        "3. 完成后即可领取本级 1% 资金加成并解锁下一轮推荐。\n\n"
-        "## 小结\n\n掌握本级内容后，再生成一次漫画，AI 会根据你的新表现带你进入下一级。\n"
+        "## 第四步：动手练习\n\n1. 先完成当前 Lv.1→Lv.3 对应关卡的小测题（答对才升级）。\n"
+        "2. 答对 Lv.3 题目后，到「推荐／加成」买入 AI 推荐股票（上限计入 USD 100,000），可享该股 +1% 收益加成。\n\n"
+        "## 小结\n\n答对当前等级小测即可逐级解锁下一关，扎实掌握长期投资纪律。\n"
     )
     return title, md
 
 
 def _fallback_director_plan(level: int, comic: dict[str, Any], story: dict[str, Any]) -> dict[str, Any]:
-    lv = max(1, min(5, int(level)))
+    lv = max(1, min(MAX_LEVEL, int(level)))
     info = LEVELS[lv - 1]
     lt_concept = _LEVEL_LONG_TERM_CONCEPTS.get(lv, "长期分散与时间复利")
     held = _held_symbols(story.get("positions"))
@@ -1500,20 +1576,22 @@ def _stage1_advisor_author_textbook_and_quiz(
     )
     system = (
         f"你是【Stage 1：Evelyn AI 理财顾问兼主讲导师】。全程使用标准普通话（简体中文，不要粤语）。\n"
-        "你的职责是完全自主决定本课「教什么内容」与「小测怎么考」——先看用户的真实持仓、买卖记录、最近 10 次对话和上一课小测表现：\n"
-        f"课程 5 级体系：{levels_desc}\n"
+        "你的职责是自主决定本课「教什么内容」与「小测怎么考」——先看用户的真实持仓、买卖记录、最近 10 次对话和当前所处关卡：\n"
+        f"课程共 3 级体系：{levels_desc}\n"
+        f"【严格等级纪律】用户必须答对当前关卡题目才能升级！本课固定为 Lv.{level_hint}，绝对不可擅自跳级！\n"
         "【最高优先级】若输入中 `advisor_prompt_directive` 非空，必须优先遵循其中的教学要求。\n"
         "创作要求：\n"
-        "1. level 与 director_note：自主决定最适合的等级（一般等于 previous_level 或升 1 级），并用 80 字以内写明「本课我决定教什么、为什么这样设计」。\n"
+        f"1. level 与 director_note：保持 level 为 {level_hint}，并用 80 字以内写明「本课针对 Lv.{level_hint} 教什么、为什么这样设计」。\n"
         "2. pages（5 页教材正文）：标题依次以「第一步：…」「第二步：…」开头，每页包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles、caption、key_point。\n"
         f"   - 其中 3 页【story 真实生活情景】结合推荐地点（{'、'.join(picked_story_locs)}），2 页【ppt 课件讲解页】安排在第 {ppt_slots[0]} 与第 {ppt_slots[1]} 页（地点：{ppt_venue}）并附带完整 ppt_slide 对象：\n"
         "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1\",\"要点2\",\"要点3\"]}\n"
         "   - bubbles 对话气泡规则：story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡，每句 6~16 字纯口语，格式 [{\"speaker\":\"student\"|\"mentor\",\"text\":\"...\"}]，严禁写括号动作描写或说话人前缀！\n"
-        f"3. questions（严格输出恰好 {QUIZ_TOTAL} 道单选题！绝不要超过或少于 {QUIZ_TOTAL} 题！）：由你根据这课教材亲手出题，紧扣教材重点与用户持仓，每题 A/B/C/D 四选一、answer、explain。\n"
+        f"3. questions（严格输出恰好 {QUIZ_TOTAL} 道单选题，每个等级分配 1 题，共 3 题！）：\n"
+        "   - 第 1 题对应 Lv.1 入门难度、第 2 题对应 Lv.2 进阶难度、第 3 题对应 Lv.3 高阶实战难度；每题 A/B/C/D 四选一、answer、explain。\n"
         "4. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期互补的美股并写一句 portfolio_summary。\n"
-        "注意：本阶段你只需专注写好教材文字、PPT 数据、3 道小测题与 3 只选股，不需要编造英文绘图 prompt（下一阶段会专门根据你写完的教材来推导漫画提示词）。\n"
+        "注意：本阶段你只需专注写好教材文字、PPT 数据、3 道分等级小测题与 3 只选股，不需要编造英文绘图 prompt（下一阶段会专门根据你写完的教材来推导漫画提示词）。\n"
         "严格输出纯 JSON（不要代码块）："
-        '{"level":2,"director_note":"80字内教学决策理由","title":"本课教材标题","pages":[{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{"speaker":"student","text":"6~16字短句"}],"caption":"旁白与动作描写","key_point":"本页重点"}],"questions":[...3题...],"portfolio_summary":"...","recommendations":[{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}]}'
+        f'{{"level":{level_hint},"director_note":"80字内教学决策理由","title":"本课教材标题","pages":[{{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{{"speaker":"student","text":"6~16字短句"}}],"caption":"旁白与动作描写","key_point":"本页重点"}}],"questions":[...Lv1/Lv2/Lv3各1题共3题...],"portfolio_summary":"...","recommendations":[{{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}}]}}'
     )
     try:
         r = requests.post(
@@ -1535,10 +1613,7 @@ def _stage1_advisor_author_textbook_and_quiz(
         data = _extract_json_obj(raw)
         if not isinstance(data, dict):
             return None
-        lv = int(data.get("level") or level_hint)
-        if prev_level is not None:
-            lv = max(max(1, prev_level - 1), min(lv, prev_level + 1))
-        data["level"] = max(1, min(5, lv))
+        data["level"] = max(1, min(MAX_LEVEL, int(level_hint)))
         return data
     except Exception as exc:  # noqa: BLE001
         log.warning("Stage 1 textbook authoring failed: %s", exc)
@@ -1653,7 +1728,7 @@ def _llm_lesson(
     )
     if not data:
         return None
-    lv = max(1, min(5, int(data.get("level") or level_hint)))
+    lv = max(1, min(MAX_LEVEL, int(level_hint)))
     director_note = str(data.get("director_note") or "").strip()[:160]
     title = str(data.get("title") or data.get("lesson_title") or "").strip() or LEVELS[lv - 1]["topic"]
     pages = _normalize_lesson_pages(data.get("pages"), lv, comic, story)
@@ -1753,16 +1828,17 @@ def generate_lesson_from_comic(
     ).strip()[:800]
     _, style_label = resolve_art_style(clean_art_style)
 
+    prog = get_user_progress(db, username)
+    hint = max(1, min(MAX_LEVEL, int(prog["current_level"])))
     prev = get_latest_lesson(db, username)
-    prev_level = prev["level"] if prev else None
-    hint = prev_level if prev_level is not None else _next_level(None, story)
     positions = story.get("positions") or []
 
     res = _llm_lesson(
         hint, prev, comic, story, art_style=clean_art_style, advisor_prompt=clean_advisor_prompt,
     )
     if res:
-        level, title, md, pages, quiz_list, summary, recs, director_note, comic_prompt = res
+        _, title, md, pages, quiz_list, summary, recs, director_note, comic_prompt = res
+        level = hint
     else:
         level = hint
         plan = _fallback_director_plan(level, comic, story)
@@ -1854,55 +1930,123 @@ def schedule_lesson_generation(
 
 
 def submit_ai_lesson_quiz(db: Any, username: str, answers: dict[str, Any], lesson_id: int | None = None) -> dict[str, Any]:
-    """Grade answers against the user's AI lesson quiz (defaults to latest lesson) and persist the attempt."""
+    """Grade answers for Lv.1 -> Lv.2 -> Lv.3 (1 Q per level, 3 total); level ONLY advances on right answer."""
     if not isinstance(answers, dict):
         raise ValueError("answers 必須係物件 {qId: 'A'|...}")
     raw = _get_raw_quiz(db, username, lesson_id=lesson_id)
     if not raw:
         raise ValueError("請先生成專屬教材後再作答")
-    lesson_id, quiz_list, _prev = raw
-    bank = {q["id"]: q for q in quiz_list}
+    lesson_id, quiz_list, prev_att = raw
+    prog = get_user_progress(db, username)
+
+    q_by_lv: dict[int, dict[str, Any]] = {}
+    q_by_id: dict[str, dict[str, Any]] = {}
+    for idx, q in enumerate(quiz_list[:QUIZ_TOTAL]):
+        qlv = max(1, min(MAX_LEVEL, int(q.get("level") or (idx + 1))))
+        q["level"] = qlv
+        q_by_lv[qlv] = q
+        q_by_id[str(q["id"])] = q
 
     cleaned: dict[str, str] = {}
     for k, v in answers.items():
         qid = str(k)
-        if qid in bank:
-            cleaned[qid] = str(v).strip().upper()
-    if len(cleaned) < len(quiz_list):
-        raise ValueError(f"仲有 {len(quiz_list) - len(cleaned)} 題未作答")
+        val = str(v or "").strip().upper()
+        if qid in q_by_id and val:
+            cleaned[qid] = val
 
-    score = 0
-    details: list[dict[str, Any]] = []
-    for q in quiz_list:
+    start_lv = max(1, min(MAX_LEVEL, int(prog["current_level"])))
+    active_q = q_by_lv.get(start_lv)
+    if not active_q:
+        raise ValueError("教材小測題目不完整，請重新生成")
+
+    if active_q["id"] not in cleaned:
+        raise ValueError(f"請作答 Lv.{start_lv} 的題目")
+
+    lv_passed = {
+        1: bool(prog["lv1_passed"]),
+        2: bool(prog["lv2_passed"]),
+        3: bool(prog["lv3_passed"]),
+    }
+
+    prev_details_by_id: dict[str, dict[str, Any]] = {}
+    merged_answers: dict[str, str] = {}
+    if isinstance(prev_att, dict):
+        for k, v in (prev_att.get("answers") or {}).items():
+            if k in q_by_id and v:
+                merged_answers[str(k)] = str(v).strip().upper()
+        for d in (prev_att.get("details") or []):
+            if isinstance(d, dict) and d.get("id"):
+                prev_details_by_id[str(d["id"])] = d
+
+    cur_lv = start_lv
+    last_ok = False
+    graded_any = False
+
+    # Grade current level first; if caller passed multiple levels in one batch and got each right, step up sequentially
+    for check_lv in range(start_lv, MAX_LEVEL + 1):
+        q = q_by_lv.get(check_lv)
+        if not q or q["id"] not in cleaned:
+            break
+        graded_any = True
         qid = q["id"]
-        given = cleaned.get(qid, "")
+        given = cleaned[qid]
         correct = str(q.get("answer") or "").upper()
         ok = bool(given) and given == correct
-        if ok:
-            score += 1
-        details.append({
+        merged_answers[qid] = given
+        prev_details_by_id[qid] = {
             "id": qid,
+            "level": check_lv,
             "correct": ok,
-            "answer": correct,
+            "answer": correct if ok else "",
             "explain": q.get("explain") or "",
-        })
+        }
+        last_ok = ok
+        if ok:
+            lv_passed[check_lv] = True
+            cur_lv = min(MAX_LEVEL, check_lv + 1)
+        else:
+            cur_lv = check_lv
+            break
 
-    total = len(quiz_list)
-    passed = score >= QUIZ_PASS_SCORE
+    if not graded_any:
+        raise ValueError(f"請作答 Lv.{start_lv} 的題目")
+
+    new_prog = _set_user_progress(
+        db,
+        username,
+        current_level=cur_lv,
+        lv1_passed=lv_passed[1],
+        lv2_passed=lv_passed[2],
+        lv3_passed=lv_passed[3],
+    )
+
+    ordered_details = [prev_details_by_id[q["id"]] for q in quiz_list if q["id"] in prev_details_by_id]
+    overall_passed_count = int(new_prog["lv1_passed"]) + int(new_prog["lv2_passed"]) + int(new_prog["lv3_passed"])
     now_iso = datetime.now(timezone.utc).isoformat()
     attempt = {
         "lesson_id": lesson_id,
-        "score": score,
-        "total": total,
-        "passScore": QUIZ_PASS_SCORE,
-        "passed": passed,
-        "answers": cleaned,
-        "details": details,
+        "score": 1 if last_ok else 0,
+        "total": 1,
+        "passScore": 1,
+        "passed": bool(last_ok),
+        "overall_passed_count": overall_passed_count,
+        "overall_total": MAX_LEVEL,
+        "previous_level": start_lv,
+        "current_level": new_prog["current_level"],
+        "leveled_up": new_prog["current_level"] > start_lv,
+        "lv3_passed": new_prog["lv3_passed"],
+        "level_passed": {
+            "1": new_prog["lv1_passed"],
+            "2": new_prog["lv2_passed"],
+            "3": new_prog["lv3_passed"],
+        },
+        "answers": merged_answers,
+        "details": ordered_details,
         "submittedAtIso": now_iso,
     }
     db.execute(
-        "UPDATE ai_lessons SET quiz_attempt_json = ? WHERE id = ? AND username = ?",
-        (json.dumps(attempt, ensure_ascii=False), lesson_id, username),
+        "UPDATE ai_lessons SET level = ?, quiz_attempt_json = ? WHERE id = ? AND username = ?",
+        (new_prog["current_level"], json.dumps(attempt, ensure_ascii=False), lesson_id, username),
     )
     return attempt
 
@@ -1990,7 +2134,7 @@ def generate_quiz_question_hint(
 
         if matched_q is not None:
             resolved_lesson_id = int(row_id)
-            lv = max(1, min(5, int(row_lv or 1)))
+            lv = max(1, min(MAX_LEVEL, int(row_lv or 1)))
             lesson_title = str(row_title or "AI 专属教材").strip()
             cached = hints_map.get(qid)
             if (
@@ -2220,13 +2364,14 @@ def refresh_user_recommendations(engine: Any, username: str) -> dict[str, Any]:
 
 
 def get_hydrated_recommendations(engine: Any, username: str) -> dict[str, Any]:
-    """Return the user's current 3 stock recommendations hydrated with live prices & buy/quiz/boost status."""
+    """Return current 3 stock picks, Lv.1..3 quiz pass state, and +1% stock boost (capped at $100,000 bought)."""
     db = engine.db
     ensure_lesson_schema(db)
     pf = engine.portfolio(username)
     positions = pf.get("positions") or []
     qmap = _qty_map(positions)
     lesson = get_latest_lesson(db, username)
+    prog = get_user_progress(db, username)
 
     row = db.execute(
         "SELECT lesson_id, level, recs_json, updated_at FROM ai_recommendations WHERE username = ?",
@@ -2249,12 +2394,12 @@ def get_hydrated_recommendations(engine: Any, username: str) -> dict[str, Any]:
             summary,
             fb_items,
             lesson_id=lesson["id"] if lesson else None,
-            level=lesson["level"] if lesson else 1,
+            level=prog["current_level"],
         )
-        level = lesson["level"] if lesson else 1
+        level = prog["current_level"]
         updated_at = datetime.now(timezone.utc).isoformat()
     else:
-        level = lesson["level"] if lesson else int(row[1] or 1)
+        level = prog["current_level"]
         updated_at = row[3]
 
     created_epoch = float(stored.get("created_epoch") or 0.0)
@@ -2276,8 +2421,19 @@ def get_hydrated_recommendations(engine: Any, username: str) -> dict[str, Any]:
             if ostatus == "FILLED" or prev_st is None:
                 order_status_by_sym[osym] = ostatus
 
+    trade_rows = db.execute(
+        "SELECT symbol, COALESCE(SUM(qty), 0), COALESCE(SUM(amount), 0) FROM trades "
+        "WHERE user_id = ? AND side = 'BUY' AND executed_at >= ? GROUP BY symbol",
+        (u["id"], created_epoch - 1.0),
+    ).fetchall()
+    filled_by_sym: dict[str, tuple[int, float]] = {}
+    for tr in trade_rows:
+        tsym = str(tr[0] or "").upper()
+        filled_by_sym[tsym] = (int(tr[1] or 0), float(tr[2] or 0.0))
+
     hydrated_items: list[dict[str, Any]] = []
     bought_symbols: list[str] = []
+    total_filled_buy_usd = 0.0
     for raw_it in stored["items"][:3]:
         sym = str(raw_it.get("symbol") or "").upper()
         baseline_qty = int(raw_it.get("baseline_qty") or 0)
@@ -2292,6 +2448,15 @@ def get_hydrated_recommendations(engine: Any, username: str) -> dict[str, Any]:
         bought = bought_status is not None
         if bought:
             bought_symbols.append(sym)
+
+        t_qty, t_amt = filled_by_sym.get(sym, (0, 0.0))
+        added_qty = max(0, current_qty - baseline_qty)
+        if t_qty > 0 and added_qty > 0:
+            eff_qty = min(t_qty, added_qty)
+            sym_filled_usd = round(t_amt * (eff_qty / t_qty), 2)
+        else:
+            sym_filled_usd = 0.0
+        total_filled_buy_usd += sym_filled_usd
 
         price: float | None = None
         try:
@@ -2310,71 +2475,77 @@ def get_hydrated_recommendations(engine: Any, username: str) -> dict[str, Any]:
             "current_qty": current_qty,
             "bought": bought,
             "bought_status": bought_status,
+            "filled_buy_usd": sym_filled_usd,
         })
 
-    if lesson and lesson.get("quiz"):
-        att = lesson["quiz"].get("attempt")
-        quiz_passed = bool(att and att.get("passed"))
-        quiz_score = att.get("score") if att else None
-        quiz_total = int(lesson["quiz"].get("total") or QUIZ_TOTAL)
-        quiz_source = "ai"
-    else:
-        st = engine.curriculum_user_status(username, CURRENT_WEEK_ID)
-        quiz_passed = bool(st.get("mcPassed"))
-        quiz_score = st.get("mcScore")
-        quiz_total = 7
-        quiz_source = "starter"
+    lv1_ok = bool(prog["lv1_passed"])
+    lv2_ok = bool(prog["lv2_passed"])
+    lv3_ok = bool(prog["lv3_passed"])
+    quiz_passed = lv3_ok
+    quiz_score = int(lv1_ok) + int(lv2_ok) + int(lv3_ok)
+    quiz_total = MAX_LEVEL
+    quiz_source = "ai"
 
-    boost_level = lesson["level"] if lesson else 0
-    boost_key = f"ai-lv-{boost_level}"
+    boost_key = "ai-lv3-stock-boost"
     boost_row = db.execute(
-        "SELECT 1 FROM curriculum_boosts WHERE user_id = ? AND week_id = ?",
+        "SELECT amount FROM curriculum_boosts WHERE user_id = ? AND week_id = ?",
         (u["id"], boost_key),
     ).fetchone()
     boost_claimed = bool(boost_row)
+    claimed_amount = round(float(boost_row[0]), 2) if boost_row else 0.0
+
+    total_filled_buy_usd = round(total_filled_buy_usd, 2)
+    eligible_buy_usd = round(min(total_filled_buy_usd, MAX_BOOST_BUY_USD), 2)
+    estimated_boost_usd = round(eligible_buy_usd * STOCK_RETURN_BOOST_PCT, 2)
 
     completed_buy = len(bought_symbols) >= 1
-    can_boost = bool(quiz_passed and completed_buy and not boost_claimed)
+    can_boost = bool(lv3_ok and eligible_buy_usd > 0 and not boost_claimed)
 
     return {
         "round_id": stored.get("round_id") or "",
         "level": level,
-        "boost_level": boost_level,
+        "current_level": level,
+        "boost_level": MAX_LEVEL,
         "portfolio_summary": stored.get("portfolio_summary") or "",
         "items": hydrated_items,
         "bought_symbols": bought_symbols,
         "completed_buy": completed_buy,
+        "filled_buy_usd": total_filled_buy_usd,
+        "eligible_buy_usd": eligible_buy_usd,
+        "max_boost_buy_usd": MAX_BOOST_BUY_USD,
+        "estimated_boost_usd": estimated_boost_usd,
         "quiz_passed": quiz_passed,
+        "lv3_passed": lv3_ok,
+        "level_passed": {"1": lv1_ok, "2": lv2_ok, "3": lv3_ok},
         "quiz_score": quiz_score,
         "quiz_total": quiz_total,
         "quiz_source": quiz_source,
         "boost_claimed": boost_claimed,
+        "claimed_amount": claimed_amount,
         "can_boost": can_boost,
         "updated_at": updated_at,
     }
 
 
 def claim_ai_recommendation_boost(engine: Any, username: str) -> dict[str, Any]:
-    """Credit 1% of total equity in USD cash once per level after quiz pass + buying 1 of 3 recommended stocks,
-    then immediately generate the next round of 3 stock recommendations."""
+    """Credit +1% bonus on eligible bought AI-recommended stock amount (capped at USD 100,000 -> max USD 1,000)
+    ONLY after passing Lv.3 quiz, then refresh the next round of 3 recommendations."""
     recs = get_hydrated_recommendations(engine, username)
-    if not recs["quiz_passed"]:
-        raise CurriculumError("請先完成本課小測並及格")
-    if not recs["completed_buy"]:
-        raise CurriculumError("請先從 3 隻推薦股票中買入至少 1 隻")
     if recs["boost_claimed"]:
-        raise CurriculumError("本等級 1% 資金加成已領取過")
+        raise CurriculumError("已領取過推薦股票 +1% 收益加成（每帳戶限領一次）")
+    if not recs["lv3_passed"]:
+        raise CurriculumError("需先依序答對 Lv.1 → Lv.2 → Lv.3 的題目（完成 Level 3）才可領取加成")
+    if recs["eligible_buy_usd"] <= 0:
+        if recs["completed_buy"]:
+            raise CurriculumError("推薦股買單尚在排隊待成交，成交後即可按買入額（上限 USD 100,000）領取 +1% 加成")
+        raise CurriculumError("請先從 3 隻推薦股票中買入並持有至少 1 隻")
 
-    pf = engine.portfolio(username)
-    equity = float((pf.get("total") or {}).get("equity") or 0.0)
-    if equity <= 0:
-        raise CurriculumError("帳戶總權益無效，無法發放加成")
-    amount = round(equity * BOOST_EQUITY_PCT, 2)
+    eligible_usd = round(min(float(recs["eligible_buy_usd"]), MAX_BOOST_BUY_USD), 2)
+    amount = round(eligible_usd * STOCK_RETURN_BOOST_PCT, 2)
     if amount <= 0:
-        raise CurriculumError("加成金額太小")
+        raise CurriculumError("買入金額太小，無法計算 1% 加成")
 
-    boost_level = int(recs["boost_level"])
-    boost_key = f"ai-lv-{boost_level}"
+    boost_key = "ai-lv3-stock-boost"
     u = engine._user(username)
     now = time.time()
 
@@ -2385,7 +2556,7 @@ def claim_ai_recommendation_boost(engine: Any, username: str) -> dict[str, Any]:
                 (u["id"], boost_key),
             ).fetchone()
             if exists:
-                raise CurriculumError("本等級 1% 資金加成已領取過")
+                raise CurriculumError("已領取過推薦股票 +1% 收益加成（每帳戶限領一次）")
             cash = db.execute(
                 "SELECT balance FROM cash WHERE user_id = ? AND currency = 'USD'",
                 (u["id"],),
@@ -2399,7 +2570,7 @@ def claim_ai_recommendation_boost(engine: Any, username: str) -> dict[str, Any]:
             db.execute(
                 "INSERT INTO curriculum_boosts(user_id, week_id, amount, equity_at_credit, credited_at) "
                 "VALUES (?,?,?,?,?)",
-                (u["id"], boost_key, amount, equity, now),
+                (u["id"], boost_key, amount, eligible_usd, now),
             )
 
     next_recs = refresh_user_recommendations(engine, username)
@@ -2407,6 +2578,8 @@ def claim_ai_recommendation_boost(engine: Any, username: str) -> dict[str, Any]:
         "ok": True,
         "credited": True,
         "amount": amount,
-        "level": boost_level,
+        "eligible_buy_usd": eligible_usd,
+        "max_boost_buy_usd": MAX_BOOST_BUY_USD,
+        "level": MAX_LEVEL,
         "recommendations": next_recs,
     }

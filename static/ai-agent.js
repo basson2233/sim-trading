@@ -47,51 +47,20 @@
   }
 
   function getSavedArtStyle() {
-    try {
-      return (localStorage.getItem("simCustomArtStyle") || "").trim().slice(0, 60);
-    } catch {
-      return "";
-    }
+    try { localStorage.removeItem("simCustomArtStyle"); } catch {}
+    return "";
   }
 
-  function syncArtStyleUi(val) {
-    const clean = String(val != null ? val : getSavedArtStyle()).trim().slice(0, 60);
-    document.querySelectorAll(".art-style-input").forEach((el) => {
-      if (el.value !== clean) el.value = clean;
-    });
-    document.querySelectorAll(".art-style-chip").forEach((btn) => {
-      const chipStyle = String(btn.getAttribute("data-art-style") || "").trim();
-      btn.classList.toggle("on", chipStyle === clean);
-    });
-  }
+  function syncArtStyleUi() {}
 
-  function setSavedArtStyle(val) {
-    const clean = String(val || "").trim().slice(0, 60);
-    try {
-      if (clean) localStorage.setItem("simCustomArtStyle", clean);
-      else localStorage.removeItem("simCustomArtStyle");
-    } catch {}
-    syncArtStyleUi(clean);
-    return clean;
+  function setSavedArtStyle() {
+    try { localStorage.removeItem("simCustomArtStyle"); } catch {}
+    return "";
   }
 
   global.getSimArtStyle = getSavedArtStyle;
   global.setSimArtStyle = setSavedArtStyle;
   global.syncSimArtStyleUi = syncArtStyleUi;
-
-  if (typeof document !== "undefined") {
-    document.addEventListener("input", (e) => {
-      const inp = e.target && e.target.closest && e.target.closest(".art-style-input");
-      if (!inp) return;
-      setSavedArtStyle(inp.value);
-    });
-    document.addEventListener("click", (e) => {
-      const chip = e.target && e.target.closest && e.target.closest(".art-style-chip");
-      if (!chip) return;
-      setSavedArtStyle(chip.getAttribute("data-art-style") || "");
-    });
-    document.addEventListener("DOMContentLoaded", () => syncArtStyleUi());
-  }
 
   const SPEAKER_PREFIX_RE = /^\s*(?:主角|學生|学生|大學生|大学生|同學|同学|小陳|小陈|我|導師|导师|老師|老师|學姐|学姐|理財師|理财师|客戶經理|客户经理|旁白|Evelyn)\s*(?:[（(][^）)]*[）)])?\s*[：:]\s*/i;
   const PAREN_NOTE_RE = /[（(]([^）)]{1,80})[）)]/g;
@@ -272,15 +241,14 @@
     stageEl.innerHTML =
       `<img class="avatar-frame active" data-frame="idle" src="${src}" alt="AI 漫畫客戶經理">` +
       `<img class="avatar-frame" data-frame="talk1" src="/static/images/advisor/talk1.jpg" alt="">` +
-      `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">` +
-      `<div class="comic-tablet-card hidden" data-comic-card></div>`;
+      `<img class="avatar-frame" data-frame="talk2" src="/static/images/advisor/talk2.jpg" alt="">`;
     return {
       stageEl,
       idle: stageEl.querySelector('[data-frame="idle"]'),
       talk1: stageEl.querySelector('[data-frame="talk1"]'),
       talk2: stageEl.querySelector('[data-frame="talk2"]'),
       bubble: null,
-      card: stageEl.querySelector('[data-comic-card]'),
+      card: null,
     };
   }
 
@@ -372,18 +340,8 @@
       /* Overlay speech bubble removed on live AI advisor portraits; replies are shown in chat box / subtitle bar. */
     }
 
-    function setTabletCard(card) {
-      stages.forEach((s) => {
-        if (!s || !s.card) return;
-        if (!card || !card.title) {
-          s.card.classList.add("hidden");
-          return;
-        }
-        s.card.innerHTML = `<div class="comic-card-title"></div><div class="comic-card-val"></div>`;
-        s.card.querySelector(".comic-card-title").textContent = card.title;
-        s.card.querySelector(".comic-card-val").textContent = card.value || "";
-        s.card.classList.remove("hidden");
-      });
+    function setTabletCard() {
+      /* Simulated tablet card overlay removed from AI advisor portrait. */
     }
 
     let sceneReqSeq = 0;

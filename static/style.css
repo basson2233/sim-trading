@@ -42,6 +42,10 @@ input:focus{outline:none;border-color:var(--accent)}
 .chip:hover{border-color:var(--accent)}
 .quote-head{display:flex;align-items:baseline;gap:14px;margin:14px 0 6px;flex-wrap:wrap}
 .quote-head .name{font-size:16px;font-weight:600}.quote-head .px{font-size:26px;font-weight:700}
+.quote-ext-row{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
+.quote-ext-item{display:inline-flex;align-items:center;gap:6px;background:#0b0f14;border:1px solid var(--line);border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.35}
+.quote-ext-item.is-now{border-color:var(--accent);background:rgba(59,130,246,.12)}
+.quote-ext-lbl{color:var(--muted);font-weight:600}
 .up{color:var(--up)}.down{color:var(--down)}.muted{color:var(--muted)}
 .ranges{display:flex;gap:4px;margin-bottom:6px}
 .ranges button{background:transparent;border:1px solid var(--line);color:var(--muted);border-radius:5px;padding:3px 10px;cursor:pointer}
@@ -216,10 +220,6 @@ textarea:focus{outline:none;border-color:var(--accent)}
 .ai-fs-bg .comic-bubble::before{left:-15px;top:46%;border-top:10px solid transparent;border-bottom:10px solid transparent;border-right:15px solid #0f172a}
 .ai-fs-bg .comic-bubble::after{left:-10px;top:46%;border-top:7px solid transparent;border-bottom:7px solid transparent;border-right:11px solid #fff}
 @media(max-width:768px){.ai-fs-bg .comic-bubble{top:46%;left:50%;transform:translateX(-50%);max-width:84vw;font-size:14px}.ai-fs-bg .comic-bubble::before,.ai-fs-bg .comic-bubble::after{display:none}}
-.comic-tablet-card{position:absolute;right:10px;bottom:10px;background:rgba(15,23,42,.88);border:1.5px solid #38bdf8;border-radius:10px;padding:6px 10px;color:#e0f2fe;font-size:11px;box-shadow:0 4px 16px rgba(56,189,248,.3);backdrop-filter:blur(8px);z-index:4;pointer-events:none;max-width:72%}
-.comic-card-title{font-weight:700;color:#7dd3fc;font-size:11px}
-.comic-card-val{font-weight:700;color:#fff;font-size:12px;margin-top:2px}
-.ai-fs-bg .comic-tablet-card{left:24px;right:auto;bottom:210px;font-size:13px;padding:9px 14px}
 /* ---- Full-Viewport Cinema Manga Book Reader Modal & Textbook Fullscreen ---- */
 #comicStripModal{z-index:65}
 .comic-modal-box{width:min(1600px,98vw);height:95vh;max-height:95vh;display:flex;flex-direction:column;padding:14px 20px;overflow-y:auto}

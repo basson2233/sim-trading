@@ -163,14 +163,39 @@ async function refreshQuote() {
   if (!state.symbol) return;
   try { state.quote = await api(`/api/quote?symbol=${encodeURIComponent(state.symbol)}`); renderQuote(); updateEstimate(); } catch {}
 }
+function fmtExtSlot(label, px, chg, chgPct, active, emptyText, isRef) {
+  const actCls = active ? " is-now" : "";
+  if (px == null) {
+    return `<div class="quote-ext-item${actCls}"><span class="quote-ext-lbl">${esc(label)}</span><span class="muted">${esc(emptyText || "暫無數據")}</span></div>`;
+  }
+  const c = cls(chg || 0);
+  const pxTxt = `${isRef ? "參考 " : ""}${fmtPx(px)}`;
+  const chgTxt = `${sign(chg || 0)}${fmtPx(chg || 0)} (${pct(chgPct || 0)})`;
+  return `<div class="quote-ext-item${actCls}"><span class="quote-ext-lbl">${esc(label)}</span><b>${esc(pxTxt)}</b><span class="${c}">${esc(chgTxt)}</span></div>`;
+}
 function renderQuote() {
   const q = state.quote; if (!q) return;
   const lot = q.market === "HK" ? `・每手 ${q.lot_size} 股${q.lot_size_known ? "" : "（假設）"}` : "";
+  const activeSess = q.session || state.session || "RTH";
+  const sessPill = sessionTagHtml(activeSess);
+  const regPx = q.regular_price != null ? q.regular_price : q.price;
+  const regChg = q.regular_change != null ? q.regular_change : q.change;
+  const regPct = q.regular_change_pct != null ? q.regular_change_pct : q.change_pct;
+  const extRowHtml = q.market === "US"
+    ? `<div class="quote-ext-row">` +
+        fmtExtSlot("日盤", regPx, regChg, regPct, activeSess === "RTH", "暫無") +
+        fmtExtSlot("盤前", q.pre_price, q.pre_change, q.pre_change_pct, activeSess === "PRE", "暫無數據") +
+        fmtExtSlot("盤後", q.post_price, q.post_change, q.post_change_pct, activeSess === "AFTER", "未開盤／暫無") +
+        fmtExtSlot("夜盤", q.overnight_price, q.overnight_change, q.overnight_change_pct, activeSess === "OVERNIGHT", "盤後收盤參考", !!q.overnight_is_ref) +
+      `</div>`
+    : "";
   $("#quoteHead").innerHTML = `
     <span class="name">${esc(q.name)} <span class="muted">${esc(q.symbol)}</span></span>
     <span class="px ${cls(q.change)}">${fmtPx(q.price)}</span>
     <span class="${cls(q.change)}">${sign(q.change)}${fmtPx(q.change)} (${pct(q.change_pct)})</span>
-    <span class="muted">${q.currency}${lot}・${q.source === "yahoo" ? "Yahoo Finance（或有延遲）" : "⚠️ 模擬價格"}</span>`;
+    ${sessPill}
+    <span class="muted">${q.currency}${lot}・${q.source === "yahoo" ? "Yahoo Finance（或有延遲）" : "⚠️ 模擬價格"}</span>
+    ${extRowHtml}`;
   setSourceBadge(q.source);
 }
 function setSourceBadge(src) {
@@ -673,28 +698,11 @@ function renderTradeAiSuggestions(suggestions) {
   });
 }
 
-function renderComicBriefPreview(brief) {
+function renderComicBriefPreview() {
   const box = $("#comicBriefPreview");
   if (!box) return;
-  if (!brief || !brief.prompt_text || (brief.target !== "comic" && brief.target !== "both")) {
-    box.classList.add("hidden");
-    box.innerHTML = "";
-    return;
-  }
-  box.classList.remove("hidden");
-  box.innerHTML =
-    `<span>🧠 <b>AI 顧問提示詞已生效：</b>${esc(brief.prompt_text)}</span>` +
-    `<button type="button" class="btn ghost small" id="comicClearBriefBtn">✕ 清除提示詞</button>`;
-  const clr = $("#comicClearBriefBtn");
-  if (clr) {
-    clr.onclick = async () => {
-      try {
-        await api("/api/me/ai-generator-brief", {method: "POST", body: {prompt_text: "", target: "both", art_style: "", suggestions: ""}});
-        renderComicBriefPreview(null);
-        if (typeof window.onGeneratorBriefUpdated === "function") window.onGeneratorBriefUpdated(null, false);
-      } catch {}
-    };
-  }
+  box.classList.add("hidden");
+  box.innerHTML = "";
 }
 window.renderComicBriefPreview = renderComicBriefPreview;
 
@@ -718,7 +726,6 @@ async function sendTradeAiMessage(text) {
   tradeAiHistory.push({role: "user", text});
   try {
     const res = await api("/api/ai/chat", {method: "POST", body: {message: text, history: histToSend}});
-    tradeAiCtrl.setTabletCard(res.tablet_card || null);
     const reply = res.reply || "已處理您的請求。";
     tradeAiHistory.push({role: "assistant", text: reply});
     if (tradeAiHistory.length > 12) tradeAiHistory = tradeAiHistory.slice(-12);
@@ -732,9 +739,6 @@ async function sendTradeAiMessage(text) {
       }
     }
     if (res.generator_brief) {
-      if (res.generator_brief.art_style && typeof window.setSimArtStyle === "function") {
-        window.setSimArtStyle(res.generator_brief.art_style);
-      }
       renderComicBriefPreview(res.generator_brief);
       if (typeof window.onGeneratorBriefUpdated === "function") {
         window.onGeneratorBriefUpdated(res.generator_brief, !!res.lesson_triggered);
@@ -832,7 +836,7 @@ function wireAiCompanion() {
   if ($("#fsExitBtn")) $("#fsExitBtn").addEventListener("click", () => setAiFullscreen(false));
 
   function curArtStyle() {
-    return typeof window.getSimArtStyle === "function" ? window.getSimArtStyle() : "";
+    return "";
   }
 
   async function swapTradeComicAvatar() {
