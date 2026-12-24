@@ -768,93 +768,102 @@ def _fallback_lesson_pages(level: int, comic: dict[str, Any] | None, story: dict
     comic_tip = str(comic.get("lesson") or "").strip() or "避免追涨杀跌，建立可持有一年以上的理性组合"
     equity = (story.get("total") or {}).get("equity")
     eq_txt = f"{float(equity):,.0f}" if equity is not None else "1,000,000"
+    from .ai_agent import build_holding_analysis_digest
+    ha = comic.get("holding_analysis") if isinstance(comic.get("holding_analysis"), dict) else build_holding_analysis_digest(positions, story.get("total") or {}, max_holdings=5, fetch_external=False)
+    h_style = str(ha.get("portfolio_style") or "多元混合型")
+    h_pro = str(ha.get("pro") or "持仓分散度尚可，流动性充足。")
+    h_con = str(ha.get("con") or "单一风格波动暴露仍需进一步平衡。")
+    top_news = ""
+    if ha.get("holdings") and ha["holdings"][0].get("recent_news"):
+        top_news = str(ha["holdings"][0]["recent_news"][0].get("title") or "")[:36]
+    news_line = f"「{top_news}」" if top_news else f"{main_sym} 等持仓公司的最新行业与财报动态"
 
     raw_pages = [
         {
             "mode": "story",
             "location": "港大宿舍・深夜",
-            "title": "第一步：深夜盯盘的焦虑与反思",
+            "title": "第一步：看清持仓公司最近新闻",
             "bubbles": [
-                {"speaker": "student", "text": f"{main_sym} 怎么又在跳水…"},
-                {"speaker": "student", "text": "半夜两点还在盯，明天怎么上课啊。"},
+                {"speaker": "student", "text": f"{main_sym} 最近有什么大新闻？"},
+                {"speaker": "mentor", "text": "先看真实消息，别盲目恐慌！"},
             ],
-            "dialogue": f"{main_sym} 怎么又在跳水… 半夜两点还在盯，明天怎么上课啊。",
-            "caption": f"美股开盘后，{comic_title[:14]} 的提醒还在脑海回响。账户总净值 {eq_txt} 美元（持仓：{syms}），老盯分时跳动反而让人越看越慌。",
+            "dialogue": f"{main_sym} 最近有什么大新闻？先看真实消息，别盲目恐慌！",
+            "caption": f"打开账户总净值 {eq_txt} 美元（持仓：{syms}），两人逐条核查 {news_line}。",
             "key_point": f"回顾：{comic_tip[:55]}",
-            "visual_prompt": "late night Hong Kong university dorm desk bathed in warm desk lamp and soft blue laptop glow, rainy city skyline outside window, student looking thoughtfully at portfolio screen beside notebook and mug",
+            "visual_prompt": "late night Hong Kong university dorm desk bathed in warm desk lamp and soft blue laptop glow, student looking thoughtfully at real stock news headlines",
         },
         {
             "mode": "story",
             "location": "校园咖啡厅・午后",
-            "title": "第二步：和导师聊透长期投资的起点",
+            "title": "第二步：新闻怎么影响基本面",
             "bubbles": [
-                {"speaker": "student", "text": "学姐，难道我天天都得调仓吗？"},
-                {"speaker": "mentor", "text": "不用！把时间花在选对底层组合上。"},
+                {"speaker": "student", "text": "这些新闻会改变盈利吗？"},
+                {"speaker": "mentor", "text": "关键看营收、利润率和护城河！"},
             ],
-            "dialogue": "学姐，难道我天天都得调仓吗？ 不用！把时间花在选对底层组合上。",
-            "caption": f"午后在校园咖啡店碰面，导师指出 Lv.{lv}「{info['topic']}」真正要学的不是猜明天涨跌，而是打造敢长期拿住的组合。",
-            "key_point": "短期价格像噪音，长期回报来自企业盈利增长与时间复利。",
-            "visual_prompt": "sunlit Hong Kong university outdoor cafe table with iced coffee, young female financial mentor in smart casual navy blazer chatting warmly with university student against lush trees and clouds",
+            "dialogue": "这些新闻会改变盈利吗？关键看营收、利润率和护城河！",
+            "caption": f"午后咖啡厅里，导师结合 {main_sym} 的市盈率与现金流特点，拆解新闻究竟是短期情绪还是基本面拐点。",
+            "key_point": "短期新闻常放大波动，真正决定长期股价的是企业盈利与现金流变化。",
+            "visual_prompt": "sunlit Hong Kong university outdoor cafe table with iced coffee, young female financial mentor explaining company fundamentals on tablet",
         },
         {
             "mode": "ppt",
             "location": "导师研讨室",
-            "title": "第三步：PPT 精讲——时间复利与长期逻辑",
+            "title": "第三步：PPT 诊断——持仓风格与优缺点",
             "bubbles": [
-                {"speaker": "mentor", "text": "看这页 PPT：留在市场里的时间最关键！"},
-                {"speaker": "mentor", "text": "少做频繁择时，复利才会滚起来。"},
+                {"speaker": "mentor", "text": f"你整体属于{h_style}。"},
+                {"speaker": "mentor", "text": "记住这 1 句优点和 1 句缺点！"},
             ],
-            "dialogue": "看这页 PPT：留在市场里的时间最关键！少做频繁择时，复利才会滚起来。",
-            "caption": f"结合 Lv.{lv} 核心主题「{lt_concept}」，老师用两栏数据对比了短线频繁折腾与长期持有优质核心资产的复利差异。",
-            "key_point": f"长期核心原则：{lt_concept}",
-            "visual_prompt": "young female financial mentor standing beside glowing minimalist upward compounding chart on seminar presentation screen, pointing clearly with warm expression",
+            "dialogue": f"你整体属于{h_style}。记住这 1 句优点和 1 句缺点！",
+            "caption": f"老师把账户结构投影成一页体检 PPT：先肯定核心优势，再直指最需要改善的短板。",
+            "key_point": f"优点：{h_pro} 缺点：{h_con}",
+            "visual_prompt": "young female financial mentor standing beside glowing portfolio style summary slide on seminar presentation screen",
             "ppt_slide": {
-                "deck_tag": f"Lv.{lv} {info['name']}・长期投资 PPT",
-                "slide_title": f"长期投资的核心引擎：{lt_concept[:26]}",
-                "metric_left": {"label": "当前账户状态", "value": f"{len(held_list)} 只持仓 ({syms[:18]})"},
-                "metric_right": {"label": "长期目标准则", "value": "单票 ≤25% + 核心宽基底仓"},
+                "deck_tag": f"Lv.{lv} {info['name']}・持仓风格体检 PPT",
+                "slide_title": f"整体持仓风格：{h_style}",
+                "metric_left": {"label": "1 句优点", "value": h_pro[:28]},
+                "metric_right": {"label": "1 句缺点", "value": h_con[:28]},
                 "bullets": [
-                    "频繁买卖会放大择时失误风险，错过少数关键上涨日往往拉低长期复合回报。",
-                    f"检视当前 {main_sym} 等持仓：问自己一句「如果市场关闭两年，我还敢拿着它吗？」",
-                    "把时间当朋友：用宽基 ETF（如 SPY）打底，让整个经济体的盈利增长为你复利。",
+                    f"当前持仓概况：共 {len(held_list)} 只标的（{syms[:24]}）。",
+                    f"优点：{h_pro}",
+                    f"缺点：{h_con}",
                 ],
             },
         },
         {
             "mode": "ppt",
             "location": "导师研讨室",
-            "title": "第四步：PPT 实操——回撤控制与跨行业底仓",
+            "title": "第四步：PPT 改善方案——针对缺点补短板",
             "bubbles": [
-                {"speaker": "mentor", "text": "跌 50% 要涨 100% 才能回本！"},
-                {"speaker": "mentor", "text": "跨行业分散，就是保护复利不中断。"},
+                {"speaker": "mentor", "text": "知道缺点后，就要对症下药！"},
+                {"speaker": "mentor", "text": "用低相关资产平滑回撤。"},
             ],
-            "dialogue": "跌 50% 要涨 100% 才能回本！跨行业分散，就是保护复利不中断。",
-            "caption": f"老师展示回撤非对称数学与行业互补结构：当 {main_sym} 遭遇行业逆风时，低相关的医疗、金融或必需消费能托住净值。",
-            "key_point": "控制单票仓位与跨行业分散，能防止深度回撤打断长期复利节奏。",
+            "dialogue": "知道缺点后，就要对症下药！用低相关资产平滑回撤。",
+            "caption": f"针对「{h_con[:26]}」，导师给出了具体的改善路线与再平衡纪律。",
+            "key_point": "针对缺点补入宽基 ETF 或低相关性行业龙头，控制单票暴露。",
             "visual_prompt": "mentor standing next to presentation screen showing sector balance pie chart and smooth equity curve in bright university studio room",
             "ppt_slide": {
-                "deck_tag": "长期风控・PPT 课件第 2 页",
-                "slide_title": "保护复利不中断：回撤数学与跨行业均衡",
-                "metric_left": {"label": "若满仓单赛道跌 50%", "value": "需后续涨 +100% 才回本"},
-                "metric_right": {"label": "跨行业均衡配比", "value": "回撤更温和・心态更稳"},
+                "deck_tag": "对症改善・PPT 课件第 2 页",
+                "slide_title": "如何针对当前缺点完成组合升级",
+                "metric_left": {"label": "目前短板", "value": h_con[:28]},
+                "metric_right": {"label": "改善方向", "value": "分散赛道 + 核心底仓"},
                 "bullets": [
-                    "亏损与回本并不对称：-20% 只需 +25% 回本，但 -50% 必须翻倍（+100%）才能解套。",
-                    "同行业股票高度同涨同跌，用不同生命周期的行业搭配能显著降低净值剧烈震荡。",
-                    "每次调仓前写下一条「长期买入理由」，避免情绪化盘中冲动下单。",
+                    "先控制单一高波动资产比例，避免新闻利空引发净值同步大回撤。",
+                    "把新增资金优先配给与现有持仓低相关的行业龙头或宽基/债券 ETF。",
+                    "每次调仓前写下买入理由与基本面验证点，拒绝情绪化追涨杀跌。",
                 ],
             },
         },
         {
             "mode": "story",
             "location": "维港黄昏步道",
-            "title": "第五步：从今天开始实践长期配置",
+            "title": "第五步：落地 3 只互补推荐股票",
             "bubbles": [
-                {"speaker": "student", "text": "把仓位配匀，晚上终于不用瞎盯盘了。"},
-                {"speaker": "student", "text": "这就去做小测，再补一只底仓！"},
+                {"speaker": "student", "text": "思路一下清晰多了！"},
+                {"speaker": "student", "text": "这就去看推荐的 3 只股票！"},
             ],
-            "dialogue": "把仓位配匀，晚上终于不用瞎盯盘了。这就去做小测，再补一只底仓！",
-            "caption": "夕阳把海面染成金线，主角边走边用手机记下三条长期投资纪律，心情踏实了许多。完成本课小测并在「推荐／加成」买入 1 只互补美股即可升级。",
-            "key_point": "学练结合：依次答对 Lv.1→Lv.3 小测题目，并在「推荐／加成」买入推荐股（上限 $100,000）享 +1% 收益加成。",
+            "dialogue": "思路一下清晰多了！这就去看推荐的 3 只股票！",
+            "caption": "夕阳把海面染成金线，主角记录下改善计划。接下来到小测完成闯关，并在「推荐／加成」查看 3 只互补美股。",
+            "key_point": "学练结合：答对 Lv.1→Lv.3 小测题目，并在「推荐／加成」买入推荐股（上限 $100,000）享 +1% 收益加成。",
             "visual_prompt": "golden hour sunset along Victoria Harbour promenade with towering glowing clouds, university student smiling peacefully holding smartphone beside financial mentor",
         },
     ]
@@ -1530,6 +1539,8 @@ def _stage1_advisor_author_textbook_and_quiz(
     positions = story.get("positions") or []
     held_set = set(_held_symbols(positions))
     candidate_symbols = [u["symbol"] for u in UNIVERSE if u["symbol"] not in held_set][:36]
+    from .ai_agent import build_holding_analysis_digest
+    holding_analysis = comic.get("holding_analysis") if isinstance(comic.get("holding_analysis"), dict) else build_holding_analysis_digest(positions, story.get("total") or {}, max_holdings=5, fetch_external=True)
     levels_desc = "；".join(
         f"Lv.{l['level']} {l['name']}（{l['topic']} -> 长期重点：{_LEVEL_LONG_TERM_CONCEPTS[l['level']]}）"
         for l in LEVELS
@@ -1564,6 +1575,7 @@ def _stage1_advisor_author_textbook_and_quiz(
             "random_ppt_pages": list(ppt_slots),
             "comic_title": comic.get("title"),
             "comic_lesson": comic.get("lesson"),
+            "holding_analysis": holding_analysis,
             "total": story.get("total"),
             "positions": positions[:6],
             "held_symbols": sorted(held_set),
@@ -1576,22 +1588,28 @@ def _stage1_advisor_author_textbook_and_quiz(
     )
     system = (
         f"你是【Stage 1：Evelyn AI 理财顾问兼主讲导师】。全程使用标准普通话（简体中文，不要粤语）。\n"
-        "你的职责是自主决定本课「教什么内容」与「小测怎么考」——先看用户的真实持仓、买卖记录、最近 10 次对话和当前所处关卡：\n"
+        "你的职责是自主决定本课「教什么内容」与「小测怎么考」——先看 `holding_analysis`（含用户持仓公司最近真实新闻、基本面 P/E/市值/股息率/涨跌、整体持仓风格、1 句优点、1 句缺点）与持仓/对话记录：\n"
         f"课程共 3 级体系：{levels_desc}\n"
         f"【严格等级纪律】用户必须答对当前关卡题目才能升级！本课固定为 Lv.{level_hint}，绝对不可擅自跳级！\n"
         "【最高优先级】若输入中 `advisor_prompt_directive` 非空，必须优先遵循其中的教学要求。\n"
+        "【教材必须严格按以下 4 步核心逻辑展开（非常重要！）】：\n"
+        "  (a) **最近的新闻怎么影响持仓公司基本面**：引用 `holding_analysis.holdings[].recent_news` 真实标题（无新闻则如实说明，严禁编造），结合 `fundamentals` 讲解新闻如何影响营收、利润率、估值或护城河；\n"
+        "  (b) **总结整体持仓风格 + 1 句优点 + 1 句缺点**：与漫画分析保持呼应；\n"
+        "  (c) **针对该缺点回答具体应该怎么改善**：给出清晰可执行的比例调整、行业对冲或纪律方案；\n"
+        "  (d) **推荐 3 只尚未持有的美股**（`recommendations`）：每一只都必须明确说明它如何帮助改善上面的缺点！\n"
         "创作要求：\n"
-        f"1. level 与 director_note：保持 level 为 {level_hint}，并用 80 字以内写明「本课针对 Lv.{level_hint} 教什么、为什么这样设计」。\n"
+        f"1. level 与 director_note：保持 level 为 {level_hint}，并用 80 字以内写明「整体持仓风格 + 1句优点 + 1句缺点 + 改善重点」。\n"
         "2. pages（5 页教材正文）：标题依次以「第一步：…」「第二步：…」开头，每页包含 mode(\"story\" 或 \"ppt\")、location(最多8字，禁止括号说明)、title、bubbles、caption、key_point。\n"
-        f"   - 其中 3 页【story 真实生活情景】结合推荐地点（{'、'.join(picked_story_locs)}），2 页【ppt 课件讲解页】安排在第 {ppt_slots[0]} 与第 {ppt_slots[1]} 页（地点：{ppt_venue}）并附带完整 ppt_slide 对象：\n"
-        "     {\"deck_tag\":\"长期投资·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"当前对比项\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"长期目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1\",\"要点2\",\"要点3\"]}\n"
+        f"   - 建议安排：第 1 页【story】看持仓公司最近新闻；第 2 页【story/ppt】拆解新闻如何影响基本面；第 3 页【ppt】汇总整体持仓风格 + 1句优点 + 1句缺点；第 4 页【ppt】针对缺点讲清具体怎么改善；第 5 页【story】落地推荐 3 只互补美股！\n"
+        f"   - 其中 ppt 页必须附带完整 ppt_slide 对象（地点参考：{ppt_venue}）：\n"
+        "     {\"deck_tag\":\"持仓诊断·PPT课件\",\"slide_title\":\"清晰副标题\",\"metric_left\":{\"label\":\"优点/现状\",\"value\":\"真实数据\"},\"metric_right\":{\"label\":\"缺点/改善目标\",\"value\":\"清晰目标\"},\"bullets\":[\"要点1\",\"要点2\",\"要点3\"]}\n"
         "   - bubbles 对话气泡规则：story 页放 2~3 个超短气泡，ppt 页放 1~2 个超短气泡，每句 6~16 字纯口语，格式 [{\"speaker\":\"student\"|\"mentor\",\"text\":\"...\"}]，严禁写括号动作描写或说话人前缀！\n"
         f"3. questions（严格输出恰好 {QUIZ_TOTAL} 道单选题，每个等级分配 1 题，共 3 题！）：\n"
         "   - 第 1 题对应 Lv.1 入门难度、第 2 题对应 Lv.2 进阶难度、第 3 题对应 Lv.3 高阶实战难度；每题 A/B/C/D 四选一、answer、explain。\n"
-        "4. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只适合长期互补的美股并写一句 portfolio_summary。\n"
-        "注意：本阶段你只需专注写好教材文字、PPT 数据、3 道分等级小测题与 3 只选股，不需要编造英文绘图 prompt（下一阶段会专门根据你写完的教材来推导漫画提示词）。\n"
+        "4. recommendations（3 只美股）：从 candidate_symbols_for_recommendations 挑 3 只尚未持有的美股，说明它们如何针对缺点补强组合，并写一句 portfolio_summary。\n"
+        "注意：本阶段专注写好教材文字、PPT 数据、3 道分等级小测题与 3 只选股，不需要编造英文绘图 prompt（下一阶段会专门根据你写完的教材来推导漫画提示词）。\n"
         "严格输出纯 JSON（不要代码块）："
-        f'{{"level":{level_hint},"director_note":"80字内教学决策理由","title":"本课教材标题","pages":[{{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{{"speaker":"student","text":"6~16字短句"}}],"caption":"旁白与动作描写","key_point":"本页重点"}}],"questions":[...Lv1/Lv2/Lv3各1题共3题...],"portfolio_summary":"...","recommendations":[{{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}}]}}'
+        f'{{"level":{level_hint},"director_note":"80字内风格+优点+缺点+改善重点","title":"本课教材标题","pages":[{{"mode":"story","location":"叮叮车靠窗","title":"第一步：…","bubbles":[{{"speaker":"student","text":"6~16字短句"}}],"caption":"旁白与动作描写","key_point":"本页重点"}}],"questions":[...Lv1/Lv2/Lv3各1题共3题...],"portfolio_summary":"...","recommendations":[{{"symbol":"SPY","name":"标普500 ETF","sector":"宽基ETF","reason":"..."}}]}}'
     )
     try:
         r = requests.post(

@@ -542,6 +542,192 @@ def fetch_stock_news(symbol: str = "", query: str = "", limit: int = 5) -> dict:
     }
 
 
+_FUNDAMENTALS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_BOND_ETFS = frozenset({"BND", "AGG", "TLT", "IEF", "SHY", "SGOV", "BIL", "LQD", "VCIT", "VCSH", "HYG"})
+_BROAD_ETFS = frozenset({"SPY", "VOO", "IVV", "VTI", "QQQ", "QQQM", "DIA", "IWM", "VT"})
+_DEFENSIVE_STOCKS = frozenset({"JNJ", "PG", "KO", "PEP", "WMT", "COST", "UNH", "XOM", "CVX", "MCD", "VZ", "T"})
+
+
+def fetch_holding_fundamentals(symbols: list[str], ttl: int = 180) -> dict[str, dict[str, Any]]:
+    """Batch-fetch key US stock/ETF fundamentals via Yahoo Finance v7 quote (crumb session)."""
+    clean_syms: list[str] = []
+    for raw in symbols or []:
+        s = str(raw or "").strip().upper()
+        if s and s not in clean_syms:
+            clean_syms.append(s)
+    if not clean_syms:
+        return {}
+
+    now = time.time()
+    out: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for s in clean_syms:
+        hit = _FUNDAMENTALS_CACHE.get(s)
+        if hit and now - hit[0] < ttl:
+            out[s] = hit[1]
+        else:
+            missing.append(s)
+    if not missing:
+        return out
+
+    try:
+        sess = requests.Session()
+        sess.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
+        sess.get("https://fc.yahoo.com", timeout=3)
+        crumb = (sess.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=3).text or "").strip()
+        if not crumb:
+            return out
+        r = sess.get(
+            "https://query2.finance.yahoo.com/v7/finance/quote",
+            params={"symbols": ",".join(missing), "crumb": crumb},
+            timeout=4,
+        )
+        if r.status_code != 200:
+            return out
+        rows = ((r.json().get("quoteResponse") or {}).get("result")) or []
+        for item in rows:
+            sym = str(item.get("symbol") or "").upper()
+            if not sym:
+                continue
+            mc = item.get("marketCap")
+            div = item.get("dividendYield")
+            if div is not None and float(div) > 0 and float(div) < 0.2:
+                div_pct = round(float(div) * 100.0, 2)
+            elif div is not None:
+                div_pct = round(float(div), 2)
+            else:
+                div_pct = None
+            data = {
+                "symbol": sym,
+                "name": item.get("longName") or item.get("shortName") or sym,
+                "quote_type": item.get("quoteType") or "",
+                "price": round(float(item["regularMarketPrice"]), 2) if item.get("regularMarketPrice") is not None else None,
+                "change_pct": round(float(item["regularMarketChangePercent"]), 2) if item.get("regularMarketChangePercent") is not None else None,
+                "trailing_pe": round(float(item["trailingPE"]), 2) if item.get("trailingPE") is not None else None,
+                "forward_pe": round(float(item["forwardPE"]), 2) if item.get("forwardPE") is not None else None,
+                "price_to_book": round(float(item["priceToBook"]), 2) if item.get("priceToBook") is not None else None,
+                "eps_ttm": round(float(item["epsTrailingTwelveMonths"]), 2) if item.get("epsTrailingTwelveMonths") is not None else None,
+                "market_cap_b": round(float(mc) / 1e9, 1) if mc else None,
+                "dividend_yield_pct": div_pct,
+                "fifty_two_week_high": round(float(item["fiftyTwoWeekHigh"]), 2) if item.get("fiftyTwoWeekHigh") is not None else None,
+                "fifty_two_week_low": round(float(item["fiftyTwoWeekLow"]), 2) if item.get("fiftyTwoWeekLow") is not None else None,
+            }
+            _FUNDAMENTALS_CACHE[sym] = (now, data)
+            out[sym] = data
+    except Exception as exc:
+        log.warning("Holding fundamentals batch fetch skipped: %s", exc)
+    return out
+
+
+def build_holding_analysis_digest(
+    positions: list[dict[str, Any]] | None,
+    total: dict[str, Any] | None = None,
+    max_holdings: int = 5,
+    fetch_external: bool = True,
+) -> dict[str, Any]:
+    """Assemble recent news + fundamentals + portfolio style + 1 pro + 1 con for the user's holdings."""
+    pos_list = [p for p in (positions or []) if float(p.get("qty") or 0) > 0]
+    pos_list.sort(key=lambda p: float(p.get("market_value") or 0), reverse=True)
+    top_pos = pos_list[:max_holdings]
+
+    equity = float((total or {}).get("equity") or 0)
+    if equity <= 0:
+        equity = sum(float(p.get("market_value") or 0) for p in pos_list) or 1.0
+
+    syms = [str(p.get("symbol") or "").upper() for p in top_pos if p.get("symbol")]
+    funds_map = fetch_holding_fundamentals(syms) if (fetch_external and syms) else {}
+
+    holdings: list[dict[str, Any]] = []
+    tech_wt = 0.0
+    broad_wt = 0.0
+    bond_wt = 0.0
+    def_wt = 0.0
+    max_single_sym = ""
+    max_single_wt = 0.0
+
+    for p in pos_list:
+        sym = str(p.get("symbol") or "").upper()
+        mv = float(p.get("market_value") or 0)
+        wt = round((mv / equity) * 100.0, 1)
+        if wt > max_single_wt:
+            max_single_wt = wt
+            max_single_sym = sym
+        if sym in HIGH_VOL_SYMBOLS:
+            tech_wt += wt
+        if sym in _BROAD_ETFS:
+            broad_wt += wt
+        if sym in _BOND_ETFS:
+            bond_wt += wt
+        if sym in _DEFENSIVE_STOCKS:
+            def_wt += wt
+
+    for p in top_pos:
+        sym = str(p.get("symbol") or "").upper()
+        mv = float(p.get("market_value") or 0)
+        wt = round((mv / equity) * 100.0, 1)
+        news_items: list[dict[str, str]] = []
+        if fetch_external and sym:
+            try:
+                news_res = fetch_stock_news(symbol=sym, limit=2)
+                news_items = news_res.get("headlines") or []
+            except Exception:
+                news_items = []
+        holdings.append({
+            "symbol": sym,
+            "name": p.get("name") or (funds_map.get(sym) or {}).get("name") or sym,
+            "weight_pct": wt,
+            "market_value": round(mv, 2),
+            "unrealized_pnl_pct": round(float(p.get("unrealized_pnl_pct") or 0), 2),
+            "fundamentals": funds_map.get(sym) or {},
+            "recent_news": news_items,
+        })
+
+    if not pos_list:
+        style = "空仓观望型"
+        pro = "现金充裕、回撤风险极低，进退非常灵活。"
+        con = "长期空仓容易错过市场复利与优质资产的长期盈利增长。"
+    elif bond_wt >= 10.0 and broad_wt >= 25.0:
+        style = "股债核心均衡型"
+        pro = "已用宽基 ETF 与债券打底，整体抗回撤与长期复利基础扎实。"
+        con = (
+            f"进攻端科技成长权重偏高（约 {tech_wt:.0f}%），科技回调时净值仍会有明显波动。"
+            if tech_wt >= 30.0
+            else f"单只持仓 {max_single_sym} 占比较高（{max_single_wt:.1f}%），行业轮动时弹性可能受限。"
+        )
+    elif tech_wt >= 45.0:
+        style = "高弹性科技成长集中型"
+        pro = "紧扣 AI 与科技高景气赛道，牛市进攻弹性与长期盈利空间突出。"
+        con = f"科技成长集中度高达 {tech_wt:.0f}%，一旦板块估值杀跌或利空冲击，组合回撤会同步放大。"
+    elif broad_wt >= 45.0:
+        style = "宽基底仓稳健型"
+        pro = "以宽基指数 ETF 为核心底仓，有效分散了个别公司的经营黑天鹅风险。"
+        con = "缺乏医疗/能源/必需消费等低相关卫星或现金对冲，市场普跌时防御偏弱。"
+    elif def_wt >= 45.0:
+        style = "防御价值型"
+        pro = "现金流稳健且行业抗跌性强，在震荡市中能较好守住本金与心态。"
+        con = "高成长进攻资产偏少，牛市行情中整体收益可能明显跑输宽基指数。"
+    else:
+        style = "多元混合型"
+        pro = "持仓标的分布较分散，单一公司突发利空对总资产的冲击相对可控。"
+        con = f"最大单票 {max_single_sym} 占比 {max_single_wt:.1f}%，缺乏清晰的核心-卫星配比与股债缓冲。"
+
+    return {
+        "holdings": holdings,
+        "portfolio_style": style,
+        "pro": pro,
+        "con": con,
+        "stats": {
+            "count": len(pos_list),
+            "tech_growth_pct": round(tech_wt, 1),
+            "broad_etf_pct": round(broad_wt, 1),
+            "bond_pct": round(bond_wt, 1),
+            "defensive_pct": round(def_wt, 1),
+            "top_symbol": max_single_sym,
+            "top_weight_pct": max_single_wt,
+        },
+    }
+
+
 def _assess_concentration(portfolio: dict) -> tuple[bool, str | None, float]:
     total = portfolio.get("total") or {}
     equity = max(float(total.get("equity") or 1), 1.0)
@@ -2190,60 +2376,66 @@ def generate_educational_comic_strip(
     picked_locs = rng.sample(COMIC_SCENE_LOCATIONS, 4)
     picked_actions = rng.sample(COMIC_CAMERA_ACTIONS, 5)
 
-    first_caption = (
-        f"在{picked_locs[0]}，{username} 边翻手机记录边和顾问聊起最近提到的「{latest_user_topic}」。"
-        if latest_user_topic
-        else f"在{picked_locs[0]}，{username} 拿出手机向理财顾问复盘最近的模拟美股操作。"
+    # Fetch real recent news + fundamentals + portfolio style + 1 pro + 1 con for held companies
+    holding_analysis = build_holding_analysis_digest(positions, total, max_holdings=5, fetch_external=True)
+    h_style = holding_analysis["portfolio_style"]
+    h_pro = holding_analysis["pro"]
+    h_con = holding_analysis["con"]
+    h_items = holding_analysis["holdings"]
+    top_sym = h_items[0]["symbol"] if h_items else "SPY"
+    top_news = (
+        h_items[0]["recent_news"][0]["title"][:32]
+        if (h_items and h_items[0].get("recent_news"))
+        else "近期行业与市场动态"
     )
+    top_fund = (h_items[0].get("fundamentals") or {}) if h_items else {}
+    pe_txt = f"市盈率约 {top_fund['trailing_pe']} 倍" if top_fund.get("trailing_pe") else "估值需结合盈利增速看"
 
     default_panels = [
         {
-            "title": f"第 1 格・{picked_locs[0]}",
-            "caption": first_caption,
+            "title": f"第 1 格・{picked_locs[0]}（持仓新闻）",
+            "caption": f"在{picked_locs[0]}，{username} 和顾问打开 {top_sym} 等持仓公司的最新新闻：「{top_news}」。",
             "bubbles": [
-                {"speaker": "student", "text": "帮我看看最近这几笔！"},
-                {"speaker": "student", "text": "这样操作是不是太冲动？"},
+                {"speaker": "student", "text": f"{top_sym} 最近又出新闻啦！"},
+                {"speaker": "mentor", "text": "先别急，看看对生意有没有影响。"},
             ],
-            "dialogue": "帮我看看最近这几笔！这样操作是不是太冲动？",
-            "visual_prompt": "over-the-shoulder close-up in cozy urban tram looking at glowing phone stock chart, candid surprised expression",
+            "dialogue": f"{top_sym} 最近又出新闻啦！先别急，看看对生意有没有影响。",
+            "visual_prompt": "over-the-shoulder close-up in cozy urban tram looking at glowing phone news headlines, candid curious expression",
         },
         {
-            "title": f"第 2 格・{picked_locs[1]}",
-            "caption": (
-                f"顾问顺着 {trades[0].get('symbol', '美股')} 的买卖节奏拆解波动来源，用桌面物件比喻单边重仓的脆弱。"
-                if trades else "两人一边喝着热饮，一边顺着对话里的纠结拆解风险来源。"
-            ),
+            "title": f"第 2 格・{picked_locs[1]}（基本面拆解）",
+            "caption": f"顾问结合 {top_sym} 基本面（{pe_txt}）分析营收、利润率与护城河是否稳固。",
             "bubbles": [
-                {"speaker": "mentor", "text": "问题不在于买对了没。"},
-                {"speaker": "mentor", "text": "而是一次压太多容易慌！"},
+                {"speaker": "mentor", "text": f"{top_sym} 目前{pe_txt}。"},
+                {"speaker": "mentor", "text": "新闻要看它改没改长期盈利！"},
             ],
-            "dialogue": "问题不在于买对了没，而是一次压太多容易慌！",
-            "visual_prompt": "medium shot at cafe counter mentor picking up two drink cups to compare risk balance playfully",
+            "dialogue": f"{top_sym} 目前{pe_txt}，新闻要看它改没改长期盈利！",
+            "visual_prompt": "medium shot at cafe counter mentor holding glowing tablet showing valuation metrics and profit margin bars",
         },
         {
-            "title": f"第 3 格・{picked_locs[2]}",
-            "caption": "顾问掏出随身便签画出配比草图：宽基 ETF 打底，搭配不同赛道龙头与现金缓冲。",
+            "title": f"第 3 格・{picked_locs[2]}（风格与优点）",
+            "caption": f"拉远看整个组合，属于「{h_style}」。优点：{h_pro}",
             "bubbles": [
-                {"speaker": "mentor", "text": "单只先压回三成内。"},
-                {"speaker": "mentor", "text": "配点 SPY 稳住心跳！"},
+                {"speaker": "mentor", "text": f"整体是{h_style}。"},
+                {"speaker": "student", "text": "原来优点还挺明显的！"},
             ],
-            "dialogue": "单只先压回三成内，配点 SPY 稳住心跳！",
-            "visual_prompt": "top-down angle hands sketching simple allocation diagram on paper napkin beside iced latte",
+            "dialogue": f"整体是{h_style}。原来优点还挺明显的！",
+            "visual_prompt": "top-down angle hands sketching simple allocation pie chart on paper napkin beside iced latte",
         },
         {
-            "title": f"第 4 格・{picked_locs[3]}",
-            "caption": "走出店门吹着海风，主角豁然开朗，两人击掌定下接下来的冷静交易纪律。",
+            "title": f"第 4 格・{picked_locs[3]}（缺点与改善方向）",
+            "caption": f"缺点：{h_con} 接下来去教材看如何针对缺点改善并挑 3 只互补美股。",
             "bubbles": [
-                {"speaker": "student", "text": "难怪之前总睡不好！"},
-                {"speaker": "student", "text": "回去我就把组合调匀。"},
+                {"speaker": "mentor", "text": "缺点也很清楚，得补短板！"},
+                {"speaker": "student", "text": "走，去教材看看怎么改善！"},
             ],
-            "dialogue": "难怪之前总睡不好！回去我就把组合调匀。",
-            "visual_prompt": "wide low-angle shot along harbour promenade both smiling brightly and high-fiving with energetic stride",
+            "dialogue": "缺点也很清楚，得补短板！走，去教材看看怎么改善！",
+            "visual_prompt": "wide low-angle shot along harbour promenade both smiling brightly striding forward ready to learn",
         },
     ]
 
-    title = f"{username} 的{style_label}・实战漫谈漫画"
-    lesson = "透過課堂與生活場景覆盤，找出倉位集中與追高盲點，用跨賽道配置穩步提升風險收益比。"
+    title = f"{username} 持仓诊断：{h_style}"
+    lesson = f"风格：{h_style}。优点：{h_pro} 缺点：{h_con}"
     panels = default_panels
 
     ds_cfg = get_deepseek_config()
@@ -2257,7 +2449,8 @@ def generate_educational_comic_strip(
                 "suggested_locations": picked_locs,
                 "suggested_camera_actions": picked_actions,
                 "total": total,
-                "positions": positions[:5],
+                "positions": positions[:6],
+                "holding_analysis": holding_analysis,
                 "recent_trades": trades[:6],
                 "recent_10_dialogues": recent_10_dialogues,
             },
@@ -2273,32 +2466,33 @@ def generate_educational_comic_strip(
                         {
                             "role": "system",
                             "content": (
-                                f"你是富有创意的金融漫画编剧（当前用户选择画风：{style_label}）。全程使用标准普通话（简体中文，不要粤语）。\n"
-                                "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，必须在严格遵守最近 10 次对话的前提下，优先采纳其中的剧情方向、重点拆解角度与风格节奏！\n"
-                                f"【本次随机创意引擎指定（务必打破常规！）】：\n"
-                                f"- 本篇强制采用的叙事结构：{picked_structure}\n"
-                                f"- 本篇推荐取景地点池（请穿插使用不同地点，绝不要千篇一律站在教室讲台与黑板前！）：{'、'.join(picked_locs)}\n"
-                                f"- 本篇分镜镜头与动作参考（每页必须换新景别、不同姿势与趣味道具互动）：{'；'.join(picked_actions)}\n"
-                                "【剧情取材硬性规则】：\n"
-                                "1. 必须严格根据输入中的 `recent_10_dialogues`（用户最近最多 10 次的对话内容）来编写漫画剧情、讨论的问题/股票与改进建议；\n"
-                                "2. 只使用这最近 10 次对话，绝不要提及、沿用或编造这 10 次对话之前的旧话题；\n"
-                                "3. `positions` 仅作当前账户背景参考，若某只持仓未在最近 10 次对话中讨论过不要喧宾夺主；仅在 `recent_10_dialogues` 为空时，才根据当前账户持仓生成入门教学漫画。\n"
-                                "4. 自由决定最合适的总页数（3~8 页）与每一页的节奏转折，禁止套用固定八股「提问->黑板->黄昏顿悟」！\n"
+                                f"你是富有创意的金融漫画编剧（当前画风：{style_label}）。全程使用标准普通话（简体中文，不要粤语）。\n"
+                                "【最高优先级：AI 顾问 Evelyn 专属提示词指令】若输入中的 `advisor_prompt_directive` 非空，请优先采纳其中的叙事节奏与拆解角度！\n"
+                                f"【本次随机创意引擎指定】：\n"
+                                f"- 本篇叙事结构：{picked_structure}\n"
+                                f"- 推荐取景地点池（穿插不同地点，不要千篇一律站在黑板前）：{'、'.join(picked_locs)}\n"
+                                f"- 分镜镜头与动作参考（每页换新景别与道具互动）：{'；'.join(picked_actions)}\n"
+                                "【必须严格按以下 4 步逻辑创作漫画（核心要求！）】：\n"
+                                "1. 先分析**自己持仓公司最近的新闻**（必须依据 `holding_analysis.holdings[].recent_news` 真实标题，无新闻则如实说明，严禁编造）；\n"
+                                "2. 再分析这些持仓公司的**基本面**（参考 `holding_analysis.holdings[].fundamentals` 中的市盈率 P/E、市值、股息率、涨跌、ETF/债券属性，讲清估值与盈利逻辑）；\n"
+                                "3. 再分析**整个持仓的风格**（例如科技成长集中型、股债核心均衡型、宽基底仓稳健型等）；\n"
+                                "4. 明确给出 **1 句优点（`pro`）** 和 **1 句缺点（`con`）**，并在最后一格引出后续教材的改善思路！\n"
+                                "5. 可顺带结合 `recent_10_dialogues` 里最近 10 次对话的真实语气与关注点（切勿提及 10 次之前的旧话题）；自由决定最合适的总页数（4~8 页）。\n"
                                 "严格输出纯 JSON（不要 Markdown 代码块）："
-                                '{"title":"富有网感或故事感的漫画标题","lesson":"一句核心问题与改进总结",'
-                                '"panels":[{"title":"第1页短标题(含地点/悬念)","caption":"旁白与动作描写(18~38字，点出最近对话里提到的真实股票/问题)",'
+                                '{"title":"漫画标题","portfolio_style":"整体持仓风格(如科技成长集中型)","pro":"1句优点","con":"1句缺点","lesson":"风格+1句优点+1句缺点简洁总结",'
+                                '"panels":[{"title":"第1页短标题(含地点/主题)","caption":"旁白与动作描写(20~42字，写出真实新闻/基本面/风格/优缺点)",'
                                 '"bubbles":[{"speaker":"student","text":"6~15字纯口语短句"},{"speaker":"mentor","text":"6~15字纯口语回应"}],'
-                                '"visual_prompt":"short English comic panel prompt specifying distinct camera angle (wide/low-angle/over-shoulder/top-down/close-up), expressive action pose, props, and vivid location matching art style"}]}'
-                                '\n重要：每个分镜放 2~3 个超短 bubbles 气泡；严禁在 bubbles 里写括号动作（如“（笑）”“（低头看手机）”）或说话人前缀（如“主角：”），动作描写一律写在 caption 里！'
+                                '"visual_prompt":"short English comic panel prompt specifying distinct camera angle, expressive action pose, props, and vivid location matching art style"}]}'
+                                '\n重要：每个分镜放 2~3 个超短 bubbles 气泡；严禁在 bubbles 里写括号动作或说话人前缀！'
                             ),
                         },
                         {"role": "user", "content": prompt_data},
                     ],
                     "response_format": {"type": "json_object"},
-                    "temperature": 0.85,
-                    "max_tokens": 1700,
+                    "temperature": 0.78,
+                    "max_tokens": 1900,
                 },
-                timeout=22,
+                timeout=26,
             )
             if resp.status_code == 200:
                 raw = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -2307,7 +2501,10 @@ def generate_educational_comic_strip(
                     parsed = json.loads(m.group(0))
                     if isinstance(parsed.get("panels"), list) and len(parsed["panels"]) >= 3:
                         title = str(parsed.get("title") or title)
-                        lesson = str(parsed.get("lesson") or lesson)
+                        h_style = str(parsed.get("portfolio_style") or h_style)
+                        h_pro = str(parsed.get("pro") or h_pro)
+                        h_con = str(parsed.get("con") or h_con)
+                        lesson = str(parsed.get("lesson") or f"风格：{h_style}。优点：{h_pro} 缺点：{h_con}")
                         panels = parsed["panels"][:8]
         except Exception as exc:
             log.warning("Comic script generation fallback: %s", exc)
@@ -2327,6 +2524,15 @@ def generate_educational_comic_strip(
         "ok": True,
         "title": title,
         "lesson": lesson,
+        "portfolio_style": h_style,
+        "pro": h_pro,
+        "con": h_con,
+        "holding_analysis": {
+            **holding_analysis,
+            "portfolio_style": h_style,
+            "pro": h_pro,
+            "con": h_con,
+        },
         "art_style": clean_art_style,
         "style_label": style_label,
         "panels": rendered,
