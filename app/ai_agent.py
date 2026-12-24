@@ -436,10 +436,20 @@ def _parse_cn_number(token: str) -> int | None:
     return total if matched_any and total > 0 else None
 
 
+_NON_TICKER_WORDS = frozenset({
+    "AI", "US", "UK", "HK", "ET", "OK", "TV", "ID", "IP", "UI", "UX",
+    "PPT", "ETF", "USD", "HKD", "RTH", "PRE", "BUY", "SELL", "ALL", "MAX",
+    "MIN", "API", "MCP", "LLM", "PDF", "URL", "APP", "NEW", "TOP", "HOT",
+    "FOR", "THE", "AND", "NOT", "YES", "WHO", "HOW", "WHY", "CAN", "YOU",
+})
+
+
 def _find_mentioned_symbols(text: str) -> list[str]:
     found: list[str] = []
     upper = text.upper()
-    for m in re.finditer(r"\b([A-Z]{1,5}(?:-[A-Z])?)\b", upper):
+    # Use ASCII-only boundaries because Chinese characters are \w in Python regex
+    # (so "买入asts这个" or "10%asts" would not match \b...\b).
+    for m in re.finditer(r"(?<![A-Za-z])([A-Z]{1,5}(?:-[A-Z])?)(?![A-Za-z])", upper):
         sym = m.group(1)
         if sym in KNOWN_TICKERS and sym not in found:
             found.append(sym)
@@ -447,6 +457,13 @@ def _find_mentioned_symbols(text: str) -> list[str]:
     for alias, sym in _NAME_ALIASES:
         if alias.lower() in lower and sym not in found:
             found.append(sym)
+    # Fallback: if no known ticker matched, capture explicit ASCII tickers (e.g. ASTS, PLTR, ANT)
+    # next to trading/quote/allocation words so newly-listed or non-curated US stocks still work.
+    if not found and any(k in lower for k in ("买", "買", "卖", "賣", "股", "配置", "仓", "倉", "查", "看", "quote", "buy", "sell")):
+        for m in re.finditer(r"(?<![A-Za-z])([A-Z]{2,5}(?:-[A-Z])?)(?![A-Za-z])", upper):
+            sym = m.group(1)
+            if sym not in _NON_TICKER_WORDS and sym not in found:
+                found.append(sym)
     return found
 
 

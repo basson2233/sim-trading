@@ -1183,3 +1183,14 @@ def test_advisor_portrait_has_no_tablet_card_overlay(feed, monkeypatch):
     assert "tablet_card" not in res
     assert "get_stock_quote" in res.get("tools_used", [])
 
+
+def test_find_mentioned_symbols_handles_chinese_boundaries_and_unlisted_tickers():
+    from app.ai_agent import _find_mentioned_symbols
+
+    assert _find_mentioned_symbols("帮我配置10%asts 其余的资金怎么分配你觉得") == ["ASTS"]
+    assert _find_mentioned_symbols("是买入asts这个股票 如果不够资金就卖出一些股票然后买入") == ["ASTS"]
+    assert _find_mentioned_symbols("买nvda") == ["NVDA"]
+    assert _find_mentioned_symbols("查aapl股价") == ["AAPL"]
+    assert _find_mentioned_symbols("我想了解AI行业怎么配置ETF") == []
+
+
